@@ -1,4 +1,5 @@
 <?php
+// phpcs:disable WordPress.WP.I18n.TextDomainMismatch,WordPress.NamingConventions.PrefixAllGlobals -- Framework uses runtime text domains and plugin-prefixed dynamic hooks.
 /**
  * Onboarding framework — admin page, assets, AJAX.
  *
@@ -14,8 +15,6 @@ namespace CoolPlugins\Onboarding;
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
-
-// phpcs:disable WordPress.WP.I18n.TextDomainMismatch, WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound
 
 /**
  * Framework controller.
@@ -59,8 +58,8 @@ final class Framework {
 			array( $this, 'ajax_prepare' )
 		);
 
-		// No built-in WP.org install: this product only activates an already-
-		// installed Pro companion via a plugin-specific AJAX handler.
+		// No built-in WP.org install: standalone plugin only activates an already-
+		// installed Pro companion via a plugin-specific AJAX handler if configured.
 
 		if ( $this->telemetry ) {
 			add_action(
@@ -173,11 +172,14 @@ final class Framework {
 			return;
 		}
 
-		$base = $this->config->plugin_url() . 'admin/cp-onboarding/framework/assets/';
-		$ver  = $this->config->version();
+		$base     = $this->config->plugin_url() . 'admin/cp-onboarding/framework/assets/';
+		$js_path  = dirname( __DIR__ ) . '/assets/onboarding.js';
+		$css_path = dirname( __DIR__ ) . '/assets/onboarding.css';
+		$js_ver   = file_exists( $js_path ) ? $this->config->version() . '.' . (string) filemtime( $js_path ) : $this->config->version();
+		$css_ver  = file_exists( $css_path ) ? $this->config->version() . '.' . (string) filemtime( $css_path ) : $this->config->version();
 
 		wp_enqueue_style( 'dashicons' );
-		wp_enqueue_style( $this->config->handle(), $base . 'onboarding.css', array(), $ver );
+		wp_enqueue_style( $this->config->handle(), $base . 'onboarding.css', array(), $css_ver );
 
 		// Inline the brand colors so a single shared stylesheet themes per plugin.
 		$colors = $this->config->colors();
@@ -188,7 +190,7 @@ final class Framework {
 		);
 		wp_add_inline_style( $this->config->handle(), $root );
 
-		wp_enqueue_script( $this->config->handle(), $base . 'onboarding.js', array(), $ver, true );
+		wp_enqueue_script( $this->config->handle(), $base . 'onboarding.js', array(), $js_ver, true );
 
 		wp_localize_script( $this->config->handle(), $this->config->js_global(), $this->script_data() );
 	}
@@ -328,54 +330,17 @@ final class Framework {
 			wp_send_json_error( array( 'message' => __( 'Invalid selection.', $td ) ), 400 );
 		}
 
-		// Method that just redirects (no demo generation).
-		if ( empty( $method['demo'] ) ) {
-			$url = ! empty( $method['redirect_url'] )
-				? esc_url_raw( $method['redirect_url'] )
-				: ( ! empty( $method['fallback_url'] ) ? esc_url_raw( $method['fallback_url'] ) : '' );
+		$url = ! empty( $method['redirect_url'] )
+			? esc_url_raw( $method['redirect_url'] )
+			: ( ! empty( $method['fallback_url'] ) ? esc_url_raw( $method['fallback_url'] ) : '' );
 
-			if ( '' === $url ) {
-				wp_send_json_error( array( 'message' => __( 'No destination configured.', $td ) ), 400 );
-			}
-
-			wp_send_json_success(
-				array(
-					'redirectUrl' => $url,
-					'type'        => $type,
-				)
-			);
+		if ( '' === $url ) {
+			wp_send_json_error( array( 'message' => __( 'No destination configured.', $td ) ), 400 );
 		}
-
-		// Demo-generating method.
-		$demo_config = $this->config->demo();
-		if ( empty( $demo_config ) ) {
-			wp_send_json_error( array( 'message' => __( 'Demo generator is unavailable.', $td ) ), 500 );
-		}
-		if ( ! class_exists( __NAMESPACE__ . '\\Demo_Generator' ) ) {
-   		 wp_send_json_error( array( 'message' => __( 'Demo generator is unavailable.', $td ) ), 500 );
-		}
-		$generator = new Demo_Generator( $this->config, $demo_config );
-		$result    = $generator->generate();
-
-		if ( is_wp_error( $result ) ) {
-			wp_send_json_error(
-				array(
-					'message' => $result->get_error_message(),
-					'code'    => $result->get_error_code(),
-				),
-				500
-			);
-		}
-
-		$redirect = ! empty( $result['preview_url'] ) ? $result['preview_url'] : $result['redirect_url'];
 
 		wp_send_json_success(
 			array(
-				'redirectUrl' => $redirect,
-				'editUrl'     => $result['redirect_url'],
-				'pageId'      => (int) $result['page_id'],
-				'postIds'     => array_map( 'absint', (array) $result['post_ids'] ),
-				'already'     => ! empty( $result['already'] ),
+				'redirectUrl' => $url,
 				'type'        => $type,
 			)
 		);

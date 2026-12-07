@@ -1,4 +1,5 @@
 <?php
+// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- Framework telemetry uses plugin-prefixed dynamic hooks from config.
 /**
  * Aggregated, anonymous, on-site telemetry counters.
  *
@@ -18,8 +19,6 @@ namespace CoolPlugins\Onboarding;
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
-
-// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound
 
 /**
  * Telemetry counter store.

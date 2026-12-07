@@ -1,4 +1,5 @@
 <?php
+// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- Shared framework bootstrap keeps legacy cpo_* identifiers.
 /**
  * Framework bootstrap — registers a lightweight autoloader for the
  * CoolPlugins\Onboarding namespace. No Composer required.

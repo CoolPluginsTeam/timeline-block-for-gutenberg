@@ -250,9 +250,12 @@ if ( ! class_exists( 'CoolTimelineBlock' ) ) {
 				add_filter( "plugin_action_links_$pluginpath", array( $this, 'ctlb_settings_link' ) );
 
 				if ( $this->ctlb_should_load_onboarding() ) {
+					if ( ! class_exists( 'CTL_AI_Connector' ) && file_exists( Timeline_Block_Dir . 'includes/class-ctl-ai-connector.php' ) ) {
+						require_once Timeline_Block_Dir . 'includes/class-ctl-ai-connector.php';
+					}
 					require_once Timeline_Block_Dir . 'admin/ctlb-timeline-header.php';
 					require_once Timeline_Block_Dir . 'admin/cp-onboarding/loader.php';
-					cpo_onboarding_register( '1.1.4', Timeline_Block_Dir . 'admin/cp-onboarding' );
+					cpo_onboarding_register( '1.1.5', Timeline_Block_Dir . 'admin/cp-onboarding' );
 
 					// after_setup_theme is before init; delay translated onboarding copy.
 					add_action(
@@ -498,9 +501,21 @@ if ( ! class_exists( 'CoolTimelineBlock' ) ) {
 		 * @return void
 		 */
 		public function ctlb_enqueue_onboarding_inserter() {
-			// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display-only query arg.
-			if ( ! isset( $_GET['action'] ) || 'filter-ctlb-blocks' !== sanitize_key(wp_unslash( $_GET['action'] )) ) {
+			// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- verified below.
+			$legacy = isset( $_GET['action'] ) && 'filter-ctlb-blocks' === sanitize_key( wp_unslash( $_GET['action'] ) );
+			// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- verified below.
+			$insert = isset( $_GET['ctlb_insert_block'] ) && '1' === $_GET['ctlb_insert_block'];
+
+			if ( ! $legacy && ! $insert ) {
 				return;
+			}
+
+			if ( $insert ) {
+				// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- verified below.
+				$nonce = isset( $_GET['ctlb_insert_nonce'] ) ? sanitize_text_field( wp_unslash( $_GET['ctlb_insert_nonce'] ) ) : '';
+				if ( ! wp_verify_nonce( $nonce, 'ctlb_insert_block' ) ) {
+					return;
+				}
 			}
 
 			$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
@@ -508,13 +523,33 @@ if ( ! class_exists( 'CoolTimelineBlock' ) ) {
 				return;
 			}
 
+			$inserter_file = Timeline_Block_Dir . 'admin/cp-onboarding/assets/inserter.js';
+			$inserter_ver  = file_exists( $inserter_file ) ? Timeline_Block_Version . '.' . (string) filemtime( $inserter_file ) : Timeline_Block_Version;
+
 			wp_enqueue_script(
 				'ctlb-block-inserter',
 				Timeline_Block_Url . 'admin/cp-onboarding/assets/inserter.js',
 				array( 'wp-dom-ready', 'wp-blocks', 'wp-data', 'wp-editor', 'wp-block-editor' ),
-				Timeline_Block_Version,
+				$inserter_ver,
 				true
 			);
+
+			// Pass AI stories to inserter.js if available for native Gutenberg insertion.
+			// phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			$post_id = isset( $_GET['post'] ) ? absint( $_GET['post'] ) : 0;
+			if ( $post_id ) {
+				$ai_stories = get_post_meta( $post_id, '_ctlb_ai_stories', true );
+				if ( ! empty( $ai_stories ) && is_array( $ai_stories ) ) {
+					wp_localize_script(
+						'ctlb-block-inserter',
+						'ctlbAiData',
+						array(
+							'stories' => $ai_stories,
+						)
+					);
+					delete_post_meta( $post_id, '_ctlb_ai_stories' );
+				}
+			}
 		}
 
 		public function ctlb_settings_link( $links ) {

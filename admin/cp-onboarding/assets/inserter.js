@@ -1,7 +1,8 @@
 /**
- * Cool Timeline — Auto-insert block on the new page screen.
+ * Timeline Block — Auto-insert block on the new page / draft screen.
  *
- * Triggers only when the page URL contains: ?action=filter-ctlb-blocks
+ * Triggers when the URL contains ?action=filter-ctlb-blocks or ?ctlb_insert_block=1
+ * (the latter loaded only after PHP verifies ctlb_insert_nonce on the editor URL).
  * Uses the Gutenberg data layer (no DOM scraping).
  */
 ( function ( wp ) {
@@ -9,17 +10,18 @@
 
 	wp.domReady( function () {
 		const urlParams = new URLSearchParams( window.location.search );
+		const isLegacy = urlParams.get( 'action' ) === 'filter-ctlb-blocks';
+		const isInsert = urlParams.get( 'ctlb_insert_block' ) === '1';
 
-		// Only run on our trigger.
-		if ( urlParams.get( 'action' ) !== 'filter-ctlb-blocks' ) {
+		if ( ! isLegacy && ! isInsert ) {
 			return;
 		}
 
 		const { createBlock, getBlockType } = wp.blocks;
 		const { dispatch, select } = wp.data;
 
-		// Change this to your registered block name (from block.json "name").
 		const BLOCK_NAME = 'cp-timeline/content-timeline-block';
+		const CHILD_BLOCK_NAME = 'cp-timeline/content-timeline-block-child';
 
 		let done = false;
 		let attempts = 0;
@@ -76,11 +78,101 @@
 			// Lock it in.
 			done = true;
 
-			const block = createBlock( BLOCK_NAME, {} );
+			let timelineBlock;
+			let usedAiData = false;
+
+			// If AI stories are available, construct the parent block with native child story blocks.
+			if ( window.ctlbAiData && Array.isArray( window.ctlbAiData.stories ) && window.ctlbAiData.stories.length > 0 ) {
+				usedAiData = true;
+				const stories = window.ctlbAiData.stories;
+				const tmContent = [];
+				const childBlocks = [];
+
+				stories.forEach( function ( s, i ) {
+					const pos = ( i % 2 === 0 ) ? 'left' : 'right';
+					const hasImage = !! s.image_url;
+					const imgId = s.image_id ? parseInt( s.image_id, 10 ) : 0;
+
+					tmContent.push( {
+						time_heading: s.title || '',
+						time_desc: s.desc || '',
+						t_date: s.date || '',
+						blockPosition: pos,
+						timeLineImage: hasImage ? s.image_url : '',
+						imageSize: 'full'
+					} );
+
+					const innerBlocks = [];
+					if ( hasImage ) {
+						innerBlocks.push( createBlock( 'core/image', {
+							url: s.image_url,
+							id: imgId,
+							sizeSlug: 'large',
+							className: 'ctlb-block-image',
+							aspectRatio: '4/3',
+							scale: 'cover'
+						} ) );
+					}
+					innerBlocks.push( createBlock( 'core/heading', {
+						level: 3,
+						content: s.title || '',
+						className: 'ctlb-block-title'
+					} ) );
+					innerBlocks.push( createBlock( 'core/paragraph', {
+						content: s.desc || '',
+						placeholder: 'Add your description here',
+						className: 'ctlb-block-desc'
+					} ) );
+
+					const childBlock = createBlock( CHILD_BLOCK_NAME, {
+						time_heading: s.title || '',
+						time_desc: s.desc || '',
+						t_date: s.date || '',
+						icon: s.react_icon || 'FaFlag',
+						iconToggle: 'true',
+						blockPosition: pos,
+						storyPositionHide: false,
+						headingTag: 'h3',
+						wodpressBlock: true,
+						mediaBlock: hasImage,
+						timeLineImage: hasImage ? s.image_url : '',
+						imageSize: 'full',
+						time_image: hasImage ? { id: imgId, url: s.image_url } : {}
+					}, innerBlocks );
+
+					childBlocks.push( childBlock );
+				} );
+
+				const lineColor = '#000000';
+
+				timelineBlock = createBlock( BLOCK_NAME, {
+					Orientation: 'right',
+					timelineDesign: 'both-sided',
+					timelineLayout: 'vertical',
+					timelineItem: stories.length,
+					tm_content: tmContent,
+					LineColor: lineColor,
+					iconBg: lineColor,
+					iconColor: '#ffffff',
+					coreSpacingReset: true
+				}, childBlocks );
+			} else {
+				timelineBlock = createBlock( BLOCK_NAME, {} );
+			}
 
 			// Insert at the top of the page, then select it.
-			dispatch( 'core/block-editor' ).insertBlocks( block, 0 );
-			dispatch( 'core/block-editor' ).selectBlock( block.clientId );
+			dispatch( 'core/block-editor' ).insertBlocks( timelineBlock, 0 );
+			dispatch( 'core/block-editor' ).selectBlock( timelineBlock.clientId );
+
+			// Save initial clean draft so AI-generated blocks persist immediately.
+			if ( usedAiData ) {
+				setTimeout( function () {
+					const editorDispatch = dispatch( 'core/editor' );
+					if ( editorDispatch && typeof editorDispatch.savePost === 'function' ) {
+						editorDispatch.savePost();
+					}
+				}, 600 );
+			}
 
 			return true;
 		}
@@ -92,8 +184,6 @@
 		}
 
 		// Otherwise poll until the editor is ready and the block type is registered.
-		// wp.data.subscribe() only fires on the *next* store mutation, which may
-		// never happen once the editor settles, so an interval is more reliable.
 		const timer = setInterval( function () {
 			if ( tryInsert() || attempts >= MAX_ATTEMPTS ) {
 				clearInterval( timer );

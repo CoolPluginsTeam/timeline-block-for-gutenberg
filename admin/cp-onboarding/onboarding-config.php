@@ -12,6 +12,10 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+if ( ! class_exists( 'CTL_AI_Connector' ) && defined( 'Timeline_Block_Dir' ) && file_exists( Timeline_Block_Dir . 'includes/class-ctl-ai-connector.php' ) ) {
+	require_once Timeline_Block_Dir . 'includes/class-ctl-ai-connector.php';
+}
+
 // phpcs:disable WordPress.WP.I18n.NonSingularStringLiteralDomain, WordPress.WP.I18n.TextDomainMismatch, WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound
 
 /**
@@ -180,7 +184,7 @@ final class CTLB_Onboarding_Config {
 			'footer'        => $this->footer_cards( $is_onboarding ),
 		);
 
-		if ( empty( $telemetry['block_clicks'] ) ) {
+		if ( empty( $telemetry['block_clicks'] ) || class_exists( 'CTL_AI_Connector' ) ) {
 			$method['cta'] = array( 'label' => __( 'Create Sample Timeline', $td ) );
 		} else {
 			$method['cta'] = array();
@@ -398,12 +402,229 @@ final class CTLB_Onboarding_Config {
  */
 function ctlb_onboarding_register_hooks( Config $config ) {
 	add_filter(
+		'ctlb_onboarding_script_data',
+		static function ( $data ) {
+			$data['action'] = 'ctlb_onboarding_create_page';
+			return $data;
+		}
+	);
+
+	add_filter(
+		'ctlb_onboarding_events',
+		static function ( $events ) {
+			return array_values(
+				array_unique(
+					array_merge(
+						(array) $events,
+						array(
+							'ai_sample_clicked',
+							'ai_generate_clicked',
+							'ai_generate_succeeded',
+							'ai_generate_failed',
+							'ai_mode_used',
+							'ai_provider_used',
+							'ai_preset_used',
+							'ai_prompt_action',
+						)
+					)
+				)
+			);
+		}
+	);
+
+	add_filter(
+		'ctlb_onboarding_buckets',
+		static function ( $buckets ) {
+			$buckets = is_array( $buckets ) ? $buckets : array();
+			$buckets['ai_mode_used']     = array( 'website', 'webpage_url', 'custom' );
+			$buckets['ai_provider_used'] = array( 'google', 'openai', 'anthropic', 'auto' );
+			$buckets['ai_preset_used']   = array(
+				'from_website',
+				'company_history',
+				'project_milestones',
+				'product_roadmap',
+				'career_journey',
+				'historical_timeline',
+				'from_webpage_url',
+				'custom',
+			);
+			$buckets['ai_prompt_action'] = array( 'reset', 'clear' );
+			return $buckets;
+		}
+	);
+
+	add_filter(
 		'ctlb_onboarding_labels',
 		static function ( $labels ) {
-			$labels['loading']     = __( 'Creating Timeline…', 'timeline-block' );
+			$is_ai                 = class_exists( 'CTL_AI_Connector' ) && CTL_AI_Connector::is_connector_available();
+			$labels['loading']     = $is_ai ? __( 'AI Generating Timeline...', 'timeline-block' ) : __( 'Creating Timeline…', 'timeline-block' );
 			$labels['redirecting'] = __( 'Redirecting…', 'timeline-block' );
 			$labels['error']       = __( 'Something went wrong. Please try again.', 'timeline-block' );
 			return $labels;
+		}
+	);
+
+	add_action(
+		'wp_ajax_ctlb_onboarding_create_page',
+		static function () use ( $config ) {
+			check_ajax_referer( $config->option( 'prepare' ), 'nonce' );
+
+			if ( ! current_user_can( $config->capability() ) ) {
+				wp_send_json_error( array( 'message' => __( 'Unauthorized.', 'timeline-block' ) ), 403 );
+			}
+
+			$record_telemetry = static function ( string $event, string $bucket ) use ( $config ): void {
+				if ( $config->telemetry_enabled() && class_exists( '\CoolPlugins\Onboarding\Telemetry' ) ) {
+					( new \CoolPlugins\Onboarding\Telemetry( $config ) )->track( $event, $bucket );
+				}
+			};
+
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified above.
+			$type = isset( $_POST['method_type'] ) ? sanitize_key( wp_unslash( $_POST['method_type'] ) ) : 'block-based';
+
+			$ai_stories   = null;
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified above.
+			$ai_mode      = isset( $_POST['ai_mode'] ) ? sanitize_key( wp_unslash( $_POST['ai_mode'] ) ) : 'website';
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified above.
+			$ai_prompt    = isset( $_POST['ai_prompt'] ) ? sanitize_textarea_field( wp_unslash( $_POST['ai_prompt'] ) ) : '';
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified above.
+			$ai_count     = isset( $_POST['ai_count'] ) ? absint( $_POST['ai_count'] ) : 4;
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified above.
+			$ai_provider  = isset( $_POST['ai_provider'] ) ? sanitize_key( wp_unslash( $_POST['ai_provider'] ) ) : 'auto';
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified above.
+			$ai_model     = isset( $_POST['ai_model'] ) ? sanitize_text_field( wp_unslash( $_POST['ai_model'] ) ) : 'auto';
+			$ai_page_urls = array();
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified above.
+			if ( isset( $_POST['ai_page_urls'] ) && is_array( $_POST['ai_page_urls'] ) ) {
+				// phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized per item below.
+				foreach ( wp_unslash( $_POST['ai_page_urls'] ) as $raw_u ) {
+					$u = trim( sanitize_text_field( (string) $raw_u ) );
+					if ( '' !== $u ) {
+						$u = ( 0 === strpos( $u, '/' ) ) ? $u : esc_url_raw( $u );
+						if ( '' !== $u && ! in_array( $u, $ai_page_urls, true ) ) {
+							$ai_page_urls[] = $u;
+						}
+					}
+				}
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified above.
+			} elseif ( ! empty( $_POST['ai_page_url'] ) ) {
+				// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified above.
+				$raw_single = trim( sanitize_text_field( wp_unslash( $_POST['ai_page_url'] ) ) );
+				if ( '' !== $raw_single ) {
+					$ai_page_urls[] = ( 0 === strpos( $raw_single, '/' ) ) ? $raw_single : esc_url_raw( $raw_single );
+				}
+			}
+			$ai_page_url = implode( "\n", array_slice( $ai_page_urls, 0, 5 ) );
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified above.
+			$ai_preset   = isset( $_POST['ai_preset'] ) ? sanitize_key( wp_unslash( $_POST['ai_preset'] ) ) : 'custom';
+			$ai_preset   = str_replace( '-', '_', $ai_preset );
+			if ( $ai_count < 1 ) {
+				$ai_count = 4;
+			} elseif ( $ai_count > 25 ) {
+				$ai_count = 25;
+			}
+
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified above.
+			if ( ! empty( $_POST['skip_ai'] ) ) {
+				$record_telemetry( 'ai_sample_clicked', $type );
+				wp_send_json_success(
+					array(
+						'redirectUrl' => add_query_arg(
+							array(
+								'post_type' => 'page',
+								'action'    => 'filter-ctlb-blocks',
+							),
+							admin_url( 'post-new.php' )
+						),
+						'type'        => $type,
+					)
+				);
+				return;
+			}
+
+			if ( 'none' !== $ai_mode && class_exists( 'CTL_AI_Connector' ) && CTL_AI_Connector::is_connector_available() ) {
+				$ai_res      = CTL_AI_Connector::generate_stories( $ai_mode, $ai_prompt, $ai_count, $ai_provider, $ai_model, $ai_page_url );
+				$mode_bucket = ! empty( $ai_page_url ) ? 'webpage_url' : ( 'website' === $ai_mode ? 'website' : 'custom' );
+
+				$record_telemetry( 'ai_generate_clicked', $type );
+				$record_telemetry( 'ai_mode_used', $mode_bucket );
+				$record_telemetry( 'ai_provider_used', $ai_provider );
+				$record_telemetry( 'ai_preset_used', $ai_preset );
+
+				if ( is_wp_error( $ai_res ) ) {
+					$record_telemetry( 'ai_generate_failed', $type );
+					wp_send_json_error(
+						array(
+							'message' => sprintf(
+								/* translators: %s: error message */
+								__( 'AI Timeline generation failed: %s', 'timeline-block' ),
+								$ai_res->get_error_message()
+							),
+						),
+						500
+					);
+				} elseif ( ! empty( $ai_res ) && is_array( $ai_res ) ) {
+					$ai_stories = $ai_res;
+					$record_telemetry( 'ai_generate_succeeded', $type );
+				}
+			}
+
+			if ( empty( $ai_stories ) || ! is_array( $ai_stories ) ) {
+				wp_send_json_success(
+					array(
+						'redirectUrl' => add_query_arg(
+							array(
+								'post_type' => 'page',
+								'action'    => 'filter-ctlb-blocks',
+							),
+							admin_url( 'post-new.php' )
+						),
+						'type'        => $type,
+					)
+				);
+				return;
+			}
+
+			$page_title = __( 'AI Timeline (Block Editor)', 'timeline-block' );
+			if ( 'custom' === $ai_mode && ! empty( $ai_prompt ) ) {
+				/* translators: %s: trimmed AI prompt */
+				$page_title = sprintf( __( 'AI Timeline: %s', 'timeline-block' ), wp_trim_words( $ai_prompt, 5, '…' ) );
+			}
+
+			$page_id = wp_insert_post(
+				array(
+					'post_title'  => $page_title,
+					'post_status' => 'draft',
+					'post_type'   => 'page',
+				),
+				true
+			);
+
+			if ( is_wp_error( $page_id ) || ! $page_id ) {
+				wp_send_json_error( array( 'message' => __( 'Could not create the timeline page.', 'timeline-block' ) ), 500 );
+			}
+
+			if ( function_exists( 'et_pb_is_pagebuilder_used' ) ) {
+				update_post_meta( (int) $page_id, '_et_pb_use_builder', 'off' );
+			}
+
+			update_post_meta( (int) $page_id, '_ctlb_ai_stories', $ai_stories );
+
+			wp_send_json_success(
+				array(
+					'redirectUrl' => add_query_arg(
+						array(
+							'post'              => (int) $page_id,
+							'action'            => 'edit',
+							'ctlb_insert_block' => '1',
+							'ctlb_insert_nonce' => wp_create_nonce( 'ctlb_insert_block' ),
+						),
+						admin_url( 'post.php' )
+					),
+					'pageId'      => (int) $page_id,
+					'type'        => $type,
+				)
+			);
 		}
 	);
 
