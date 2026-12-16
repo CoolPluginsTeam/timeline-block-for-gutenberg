@@ -78,19 +78,21 @@ if ( ! class_exists( 'CTL_AI_Connector' ) ) {
 				'id'          => 'openai',
 				'label'       => __( 'OpenAI', 'timeline-block' ),
 				'plugin_slug' => 'ai-provider-for-openai',
-				'class'       => 'WordPress\OpenAiProvider\Provider\OpenAiProvider',
+				'class'       => 'WordPress\OpenAiAiProvider\Provider\OpenAiProvider',
 			),
 			'anthropic' => array(
 				'id'          => 'anthropic',
 				'label'       => __( 'Anthropic Claude', 'timeline-block' ),
 				'plugin_slug' => 'ai-provider-for-anthropic',
-				'class'       => 'WordPress\AnthropicProvider\Provider\AnthropicProvider',
+				'class'       => 'WordPress\AnthropicAiProvider\Provider\AnthropicProvider',
 			),
 		);
 
 		$plugin_dir = defined( 'WP_PLUGIN_DIR' )
 			? WP_PLUGIN_DIR
 			: ( defined( 'WP_CONTENT_DIR' ) ? WP_CONTENT_DIR . '/plugins' : dirname( __DIR__, 2 ) );
+
+		$mu_plugin_dir = defined( 'WPMU_PLUGIN_DIR' ) ? WPMU_PLUGIN_DIR : '';
 
 		$registry = null;
 		if ( class_exists( '\WordPress\AiClient\AiClient' ) ) {
@@ -105,32 +107,37 @@ if ( ! class_exists( 'CTL_AI_Connector' ) ) {
 			$is_registered = false;
 			if ( $registry && method_exists( $registry, 'hasProvider' ) ) {
 				try {
-					$is_registered = (bool) $registry->hasProvider( $provider['class'] );
+					// Check canonical provider ID first (handles mu-plugins, custom folder slugs, or bundled providers).
+					$is_registered = (bool) ( $registry->hasProvider( $provider['id'] ) || $registry->hasProvider( $provider['class'] ) );
 				} catch ( \Throwable $e ) {
 					$is_registered = false;
 				}
 			}
 
 			$has_class  = class_exists( $provider['class'] );
-			$has_plugin = ! empty( $plugin_dir ) && ( file_exists( $plugin_dir . '/' . $provider['plugin_slug'] . '/plugin.php' ) || is_dir( $plugin_dir . '/' . $provider['plugin_slug'] ) );
+			$has_plugin = ( ! empty( $plugin_dir ) && ( file_exists( $plugin_dir . '/' . $provider['plugin_slug'] . '/plugin.php' ) || is_dir( $plugin_dir . '/' . $provider['plugin_slug'] ) ) )
+				|| ( ! empty( $mu_plugin_dir ) && ( file_exists( $mu_plugin_dir . '/' . $provider['plugin_slug'] . '/plugin.php' ) || is_dir( $mu_plugin_dir . '/' . $provider['plugin_slug'] ) ) );
 
 			// Must be registered in AiClient, class exists, or plugin directory/file exists.
 			$is_installed = $is_registered || $has_class || $has_plugin;
 
-			// Check if configured & available for text generation ONLY if installed.
+			// Check if configured & available for this specific provider ONLY if installed.
 			$is_connected = false;
-			if ( $is_installed && function_exists( 'wp_supports_ai' ) && wp_supports_ai() && function_exists( 'wp_ai_client_prompt' ) ) {
-				try {
-					$builder = wp_ai_client_prompt();
-					$builder->using_provider( $provider['id'] );
-					$is_connected = (bool) $builder->is_supported_for_text_generation();
-				} catch ( \Throwable $e ) {
-					$is_connected = false;
-				}
-
-				// Fallback: If using_provider check didn't resolve, but Google is installed and active connector is available.
-				if ( ! $is_connected && 'google' === $key && self::is_connector_available() ) {
-					$is_connected = true;
+			if ( $is_installed && function_exists( 'wp_supports_ai' ) && wp_supports_ai() ) {
+				if ( $registry && $is_registered && method_exists( $registry, 'isProviderConfigured' ) ) {
+					try {
+						$is_connected = (bool) $registry->isProviderConfigured( $provider['id'] );
+					} catch ( \Throwable $e ) {
+						$is_connected = false;
+					}
+				} elseif ( $is_registered && function_exists( 'wp_ai_client_prompt' ) ) {
+					try {
+						$builder = wp_ai_client_prompt();
+						$builder->using_provider( $provider['id'] );
+						$is_connected = (bool) $builder->is_supported_for_text_generation();
+					} catch ( \Throwable $e ) {
+						$is_connected = false;
+					}
 				}
 			}
 
@@ -457,7 +464,6 @@ if ( ! class_exists( 'CTL_AI_Connector' ) ) {
 			$full_url,
 			array(
 				'timeout'    => 8,
-				'sslverify'  => false,
 				'user-agent' => 'Cool-Timeline-AI/1.0',
 			)
 		);
@@ -1242,7 +1248,7 @@ Return valid JSON with this shape:
 			if ( '' === $candidate ) {
 				continue;
 			}
-			$sanitized = ( 0 === strpos( $candidate, '/' ) ) ? sanitize_text_field( $candidate ) : esc_url_raw( $candidate );
+			$sanitized = ( 0 === strpos( $candidate, '/' ) ) ? sanitize_text_field( $candidate ) : esc_url_raw( $candidate, array( 'http', 'https' ) );
 			if ( '' !== $sanitized && ! in_array( $sanitized, $urls, true ) ) {
 				$urls[] = $sanitized;
 			}
@@ -2114,7 +2120,7 @@ Return valid JSON with this shape:
 				$date = $has_time_request ? sprintf( '01/15/%s 10:00 AM', $year ) : sprintf( '01/15/%s', $year );
 			} else {
 				$timestamp = strtotime( $date );
-				$date      = $has_time_request ? date( 'm/d/Y h:i A', $timestamp ) : date( 'm/d/Y', $timestamp );
+				$date      = $has_time_request ? gmdate( 'm/d/Y h:i A', $timestamp ) : gmdate( 'm/d/Y', $timestamp );
 			}
 
 			$sub_label  = ! empty( $story['sub_label'] ) ? sanitize_text_field( $story['sub_label'] ) : '';

@@ -257,7 +257,7 @@ if ( ! class_exists( 'CoolTimelineBlock' ) ) {
 					require_once Timeline_Block_Dir . 'admin/cp-onboarding/loader.php';
 					cpo_onboarding_register( '1.1.5', Timeline_Block_Dir . 'admin/cp-onboarding' );
 
-					// after_setup_theme is before init; delay translated onboarding copy.
+					// after_setup_theme is before init; delay until after WP Connectors keys wire at init:20.
 					add_action(
 						'cpo_onboarding_loaded',
 						static function () {
@@ -265,7 +265,8 @@ if ( ! class_exists( 'CoolTimelineBlock' ) ) {
 								'init',
 								static function () {
 									require_once Timeline_Block_Dir . 'admin/cp-onboarding/onboarding-config.php';
-								}
+								},
+								25
 							);
 						}
 					);
@@ -537,7 +538,7 @@ if ( ! class_exists( 'CoolTimelineBlock' ) ) {
 			// Pass AI stories to inserter.js if available for native Gutenberg insertion.
 			// phpcs:ignore WordPress.Security.NonceVerification.Recommended
 			$post_id = isset( $_GET['post'] ) ? absint( $_GET['post'] ) : 0;
-			if ( $post_id ) {
+			if ( $post_id && current_user_can( 'edit_post', $post_id ) ) {
 				$ai_stories = get_post_meta( $post_id, '_ctlb_ai_stories', true );
 				if ( ! empty( $ai_stories ) && is_array( $ai_stories ) ) {
 					wp_localize_script(

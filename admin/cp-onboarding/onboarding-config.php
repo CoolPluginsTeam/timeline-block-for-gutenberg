@@ -500,7 +500,7 @@ function ctlb_onboarding_register_hooks( Config $config ) {
 				foreach ( wp_unslash( $_POST['ai_page_urls'] ) as $raw_u ) {
 					$u = trim( sanitize_text_field( (string) $raw_u ) );
 					if ( '' !== $u ) {
-						$u = ( 0 === strpos( $u, '/' ) ) ? $u : esc_url_raw( $u );
+						$u = ( 0 === strpos( $u, '/' ) ) ? $u : esc_url_raw( $u, array( 'http', 'https' ) );
 						if ( '' !== $u && ! in_array( $u, $ai_page_urls, true ) ) {
 							$ai_page_urls[] = $u;
 						}
@@ -511,7 +511,7 @@ function ctlb_onboarding_register_hooks( Config $config ) {
 				// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified above.
 				$raw_single = trim( sanitize_text_field( wp_unslash( $_POST['ai_page_url'] ) ) );
 				if ( '' !== $raw_single ) {
-					$ai_page_urls[] = ( 0 === strpos( $raw_single, '/' ) ) ? $raw_single : esc_url_raw( $raw_single );
+					$ai_page_urls[] = ( 0 === strpos( $raw_single, '/' ) ) ? $raw_single : esc_url_raw( $raw_single, array( 'http', 'https' ) );
 				}
 			}
 			$ai_page_url = implode( "\n", array_slice( $ai_page_urls, 0, 5 ) );
