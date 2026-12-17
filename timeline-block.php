@@ -255,7 +255,7 @@ if ( ! class_exists( 'CoolTimelineBlock' ) ) {
 					}
 					require_once Timeline_Block_Dir . 'admin/ctlb-timeline-header.php';
 					require_once Timeline_Block_Dir . 'admin/cp-onboarding/loader.php';
-					cpo_onboarding_register( '1.1.5', Timeline_Block_Dir . 'admin/cp-onboarding' );
+					cpo_onboarding_register( '1.1.6', Timeline_Block_Dir . 'admin/cp-onboarding' );
 
 					// after_setup_theme is before init; delay until after WP Connectors keys wire at init:20.
 					add_action(

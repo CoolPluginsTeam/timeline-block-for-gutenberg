@@ -92,7 +92,10 @@ final class Config {
 			'links'       => array(),     // 'docs', 'support', 'faq', 'demo', 'tutorials' (each url or array).
 
 			// --- Telemetry ---
-			'telemetry'   => true,
+			'telemetry'    => true,
+
+			// --- AI Timeline Generator UI opt-in ---
+			'ai_generator' => false,
 		);
 	}
 
@@ -222,6 +225,10 @@ final class Config {
 
 	public function new_user_option() {
 		return $this->args['new_user_option'];
+	}
+
+	public function supports_ai() {
+		return (bool) $this->args['ai_generator'];
 	}
 
 	/* --- Derived names: everything is prefixed so two plugins never collide --- */

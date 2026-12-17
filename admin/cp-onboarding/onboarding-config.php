@@ -80,6 +80,7 @@ final class CTLB_Onboarding_Config {
 			'parent_slug'     => 'options-general.php',
 			'edition'         => 'liter',
 			'tier'            => 'free',
+			'ai_generator'    => true,
 			'only_new_user'   => false,
 			'new_user_option' => 'ctlb_is_new_user',
 			'colors'          => array(
