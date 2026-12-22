@@ -24,7 +24,6 @@ $cpo_methods = $config->visible_methods();
 $cpo_first   = $config->default_method_key( $cpo_methods );
 $cpo_links   = $config->links();
 $cpo_mode    = isset( $mode ) ? $mode : 'dashboard';
-$cpo_td      = $config->text_domain();
 
 // Allowed HTML for a method's raw `content` field (post context strips <button>).
 $cpo_content_allowed = array(
@@ -40,22 +39,16 @@ $cpo_content_allowed = array(
 	'li'     => array( 'class' => true ),
 	'a'      => array( 'href' => true, 'target' => true, 'rel' => true, 'class' => true ),
 	'button' => array( 'type' => true, 'class' => true ),
-	'svg'    => array(
-		'xmlns'       => true,
-		'viewbox'     => true,
-		'width'       => true,
-		'height'      => true,
-		'aria-hidden' => true,
-		'focusable'   => true,
-	),
-	'path'   => array( 'd' => true ),
 );
 
-// Resolve cross-sell addons once (drops condition-failing addons) and index by group.
-$cpo_addons          = Addons::resolve( $config->addons(), $config );
+// Resolve cross-sell addons once (drops condition-failing addons) and index by slug,
+// so a method can surface its own addon control inside its content tab.
+$cpo_addons         = Addons::resolve( $config->addons(), $config );
+$cpo_addons_by_slug = array();
 $cpo_addons_by_group = array();
 
 foreach ( $cpo_addons as $cpo_a ) {
+	$cpo_addons_by_slug[ $cpo_a['slug'] ] = $cpo_a;
 	$cpo_group = ! empty( $cpo_a['group'] ) ? $cpo_a['group'] : '';
 	if ( '' !== $cpo_group ) {
 		if ( ! isset( $cpo_addons_by_group[ $cpo_group ] ) ) {
@@ -64,9 +57,14 @@ foreach ( $cpo_addons as $cpo_a ) {
 		$cpo_addons_by_group[ $cpo_group ][] = $cpo_a;
 	}
 }
+$cpo_addons_in_content = array(); // Groups shown inside a content tab → skipped in the bottom section.
 
 /**
- * Pick one addon card per method group (already-installed companion first, then Pro link).
+ * Pick one addon card per method group (sequential flow).
+ *
+ * 1. Free plugin install/activate while it is not active.
+ * 2. After free is active, Pro activate when Pro is installed but inactive.
+ * 3. After free is active, Buy Pro when Pro is not installed.
  *
  * @param string $group Method type key (e.g. 'elementor-based').
  * @return array|null
@@ -76,19 +74,36 @@ $cpo_pick_addon_for_group = function ( $group ) use ( $cpo_addons_by_group ) {
 		return null;
 	}
 
-	$companion = null;
-	$pro_buy   = null;
+	$free_plugin  = null;
+	$pro_activate = null;
+	$pro_buy      = null;
 
 	foreach ( $cpo_addons_by_group[ $group ] as $cpo_addon ) {
+		$slug = isset( $cpo_addon['slug'] ) ? $cpo_addon['slug'] : '';
+		$is_pro_slug = in_array(
+			$slug,
+			array(
+				'timeline-widget-addon-for-elementor-pro',
+				'cp-timeline-module-pro-for-divi',
+			),
+			true
+		);
+
 		if ( ! empty( $cpo_addon['type'] ) && 'pro' === $cpo_addon['type'] ) {
 			$pro_buy = $cpo_addon;
+		} elseif ( $is_pro_slug ) {
+			$pro_activate = $cpo_addon;
 		} else {
-			$companion = $cpo_addon;
+			$free_plugin = $cpo_addon;
 		}
 	}
 
-	if ( $companion && 'activated' !== $companion['state'] ) {
-		return $companion;
+	if ( $free_plugin && 'activated' !== $free_plugin['state'] ) {
+		return $free_plugin;
+	}
+
+	if ( $pro_activate && 'activated' !== $pro_activate['state'] ) {
+		return $pro_activate;
 	}
 
 	if ( $pro_buy ) {
@@ -99,42 +114,52 @@ $cpo_pick_addon_for_group = function ( $group ) use ( $cpo_addons_by_group ) {
 };
 
 /**
- * Render an addon's action buttons (activate already-installed Pro, buy Pro, explore layouts).
+ * Render an addon's action buttons (install/activate, setup guide, learn more).
+ *
+ * Shared by the in-content control and the bottom cross-sell section.
  *
  * @param array $cpo_addon Resolved addon data from Addons::resolve().
  * @return void
  */
-$cpo_addon_actions = function ( $cpo_addon ) use ( $cpo_td ) {
+$cpo_addon_actions = function ( $cpo_addon ) {
 	?>
 	<?php if ( ! empty( $cpo_addon['type'] ) && 'pro' === $cpo_addon['type'] ) : ?>
-		<?php // Pro promotion: external upgrade link or direct WP activate link. ?>
+		<?php // Pro promotion: external upgrade link only (no install/activate/setup). ?>
 		<?php if ( ! empty( $cpo_addon['upgrade_url'] ) ) : ?>
 			<a class="cpo-button cpo-button-primary cpo-upgrade"
 				href="<?php echo esc_url( $cpo_addon['upgrade_url'] ); ?>"
 				target="_blank" rel="noopener noreferrer"><?php echo esc_html( $cpo_addon['label'] ); ?></a>
 		<?php endif; ?>
 		<?php if ( ! empty( $cpo_addon['learn_more'] ) ) : ?>
-			<a class="cpo-button cpo-button-secondary" href="<?php echo esc_url( $cpo_addon['learn_more'] ); ?>" target="_blank" rel="noopener noreferrer"><?php echo esc_html__( 'Explore Layouts', $cpo_td ); ?>
+			<a class="cpo-button cpo-button-secondary" href="<?php echo esc_url( $cpo_addon['learn_more'] ); ?>" target="_blank" rel="noopener noreferrer"><?php echo esc_html__( 'Explore Layouts', 'default' ); ?>
 			<span class="dashicons dashicons-arrow-right-alt2 cpo-button-chevron" aria-hidden="true"></span>
 			</a>
 		<?php endif; ?>
 		<?php return; ?>
 	<?php endif; ?>
-	<button type="button"
-		class="cpo-button cpo-button-primary cpo-install-plugin <?php echo ( 'activated' === $cpo_addon['state'] ) ? 'is-activated' : ''; ?>"
-		data-slug="<?php echo esc_attr( $cpo_addon['slug'] ); ?>"
-		data-nonce="<?php echo esc_attr( $cpo_addon['nonce'] ); ?>"
-		data-state="<?php echo esc_attr( $cpo_addon['state'] ); ?>"
-		data-setup-url="<?php echo esc_url( $cpo_addon['setup_url'] ); ?>"
-		<?php disabled( 'activated', $cpo_addon['state'] ); ?>>
-		<span class="cpo-install-label"><?php echo esc_html( $cpo_addon['label'] ); ?></span>
-		<span class="spinner" aria-hidden="true"></span>
-	</button>
+	<?php if ( 'default' === $cpo_addon['install_method'] && 'activated' !== $cpo_addon['state'] && ! empty( $cpo_addon['search_url'] ) ) : ?>
+		<?php // WordPress plugin-search method: a plain link to the native install screen (no inline AJAX). ?>
+		<a class="cpo-button cpo-button-primary cpo-search-plugin"
+			href="<?php echo esc_url( $cpo_addon['search_url'] ); ?>"
+			data-slug="<?php echo esc_attr( $cpo_addon['slug'] ); ?>"><?php echo esc_html( $cpo_addon['label'] ); ?></a>
+	<?php else : ?>
+		<?php // 'manually' method (custom AJAX inline install) and the 'activated' state for both methods. ?>
+		<button type="button"
+			class="cpo-button cpo-button-primary cpo-install-plugin <?php echo ( 'activated' === $cpo_addon['state'] ) ? 'is-activated' : ''; ?>"
+			data-slug="<?php echo esc_attr( $cpo_addon['slug'] ); ?>"
+			data-nonce="<?php echo esc_attr( $cpo_addon['nonce'] ); ?>"
+			data-state="<?php echo esc_attr( $cpo_addon['state'] ); ?>"
+			data-setup-url="<?php echo esc_url( $cpo_addon['setup_url'] ); ?>"
+			<?php disabled( 'activated', $cpo_addon['state'] ); ?>>
+			<span class="cpo-install-label"><?php echo esc_html( $cpo_addon['label'] ); ?></span>
+			<span class="spinner" aria-hidden="true"></span>
+		</button>
+	<?php endif; ?>
 	<?php if ( 'activated' === $cpo_addon['state'] && ! empty( $cpo_addon['setup_url'] ) ) : ?>
-		<a class="cpo-button cpo-button-secondary cpo-setup-guide" href="<?php echo esc_url( $cpo_addon['setup_url'] ); ?>"><?php echo esc_html__( 'Check Setup Guide', $cpo_td ); ?></a>
+		<a class="cpo-button cpo-button-secondary cpo-setup-guide" href="<?php echo esc_url( $cpo_addon['setup_url'] ); ?>"><?php echo esc_html__( 'Check Setup Guide', 'default' ); ?></a>
 	<?php endif; ?>
 	<?php if ( ! empty( $cpo_addon['learn_more'] ) ) : ?>
-		<a class="cpo-button cpo-button-secondary" href="<?php echo esc_url( $cpo_addon['learn_more'] ); ?>" target="_blank" rel="noopener noreferrer"><?php echo esc_html__( 'Explore Layouts', $cpo_td ); ?>
+		<a class="cpo-button cpo-button-secondary" href="<?php echo esc_url( $cpo_addon['learn_more'] ); ?>" target="_blank" rel="noopener noreferrer"><?php echo esc_html__( 'Explore Layouts', 'default' ); ?>
 		<span class="dashicons dashicons-arrow-right-alt2 cpo-button-chevron" aria-hidden="true"></span>
 		</a>
 	<?php endif; ?>
@@ -211,7 +236,7 @@ else :
 								<span class="cpo-method-icon" aria-hidden="true"><?php echo $cpo_method['icon']; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- trusted admin SVG/dashicon markup from config. ?></span>
 							<?php endif; ?>
 							<?php if ( ! empty( $cpo_method['_locked'] ) ) : ?>
-								<span class="cpo-badge cpo-badge-pro"><?php echo esc_html__( 'Pro', $cpo_td ); ?></span>
+								<span class="cpo-badge cpo-badge-pro"><?php echo esc_html__( 'Pro', 'default' ); ?></span>
 							<?php elseif ( ! empty( $cpo_method['badge'] ) ) : ?>
 								<span class="cpo-badge"><?php echo esc_html( $cpo_method['badge'] ); ?></span>
 							<?php endif; ?>
@@ -224,7 +249,7 @@ else :
 							<div class="cpo-best-for-row">
 								<p class="cpo-best-for">
 									<span class="cpo-best-for-text">
-										<strong class="cpo-best-for-label"><?php echo esc_html__( 'Best for', $cpo_td ); ?>:</strong>
+										<strong class="cpo-best-for-label"><?php echo esc_html__( 'Best for', 'default' ); ?>:</strong>
 										<span class="cpo-best-for-value"><?php echo esc_html( $cpo_method['best_for'] ); ?></span>
 									</span>
 								</p>
@@ -246,6 +271,24 @@ else :
 						<div class="cpo-content-inner-left">
 					<?php echo wp_kses( $cpo_method['content'], $cpo_content_allowed ); ?>
 					</div>
+					<div class="cpo-content-inner-right">
+					<?php
+					// Surface this method's own addon control inside its content tab (full edition only).
+					// Method-level visibility (the `condition` callable) is handled in Config::visible_methods(),
+					// so a method that reaches this branch has already passed its condition.
+					$cpo_method_group = ! empty( $cpo_method['type'] ) ? $cpo_method['type'] : '';
+					$cpo_picked_addon = $cpo_pick_addon_for_group( $cpo_method_group );
+					if ( 'full' === $config->edition() && $cpo_picked_addon ) :
+						$cpo_addons_in_content[ $cpo_method_group ] = true;
+						?>
+						<div class="cpo-content-addon">
+							<div class="cpo-cta-bar">
+								<?php $cpo_addon_actions( $cpo_picked_addon ); ?>
+							</div>
+							<div class="cpo-inline-notice" role="alert" hidden></div>
+						</div>
+					<?php endif; ?>
+					</div>
 					</div>
 				<?php else : ?>
 
@@ -261,7 +304,7 @@ else :
 					<?php if ( ! empty( $cpo_method['video']['id'] ) ) : ?>
 					<div class="cpo-video">
 						<?php if ( ! empty( $cpo_method['video']['title'] ) ) : ?>
-							<h3><?php echo esc_html__( 'Watch how it works', $cpo_td ); ?></h3>
+							<h3><?php echo esc_html__( 'Watch how it works', 'default' ); ?></h3>
 						<?php endif; ?>
 						<button type="button"
 							class="cpo-video-box"
@@ -300,7 +343,7 @@ else :
 					<div class="cpo-guide">
 						<?php if ( ! empty( $cpo_method['steps'] ) ) : ?>
 							<div class="cpo-guide-heading">
-								<h3><?php echo esc_html__( 'Quick Setup Guide', $cpo_td ); ?></h3>
+								<h3><?php echo esc_html__( 'Quick Setup Guide', 'default' ); ?></h3>
 								<?php if ( ! empty( $cpo_method['time_estimate'] ) ) : ?>
 									<span class="cpo-time-badge">⏱ <?php echo esc_html( $cpo_method['time_estimate'] ); ?></span>
 								<?php endif; ?>
@@ -347,7 +390,7 @@ else :
 									<a class="button button-primary cpo-button-large cpo-upgrade"
 										href="<?php echo esc_url( $cpo_method['upgrade_url'] ); ?>"
 										target="_blank" rel="noopener noreferrer">
-										<?php echo esc_html( ! empty( $cpo_method['upgrade_label'] ) ? $cpo_method['upgrade_label'] : __( 'Unlock in Pro →', $cpo_td ) ); ?>
+										<?php echo esc_html( ! empty( $cpo_method['upgrade_label'] ) ? $cpo_method['upgrade_label'] : __( 'Unlock in Pro →', 'default' ) ); ?>
 									</a>
 								<?php elseif ( ! empty( $cpo_method['cta']['label'] ) ) : ?>
 									<button type="button" class="cpo-button cpo-button-primary cpo-button-large cpo-create" data-method-type="<?php echo esc_attr( $cpo_method['type'] ); ?>">
@@ -379,8 +422,8 @@ else :
 							<div class="ctl-ai-explore-card ctl-ai-explore-bar-top">
 								<div class="ctl-ai-explore-bar">
 									<div class="ctl-ai-explore-left">
-										<strong class="ctl-ai-explore-title"><?php esc_html_e( 'Want to get started without AI?', $cpo_td ); ?></strong>
-										<p class="ctl-ai-explore-desc"><?php esc_html_e( 'Build your timeline manually or explore a live demo.', $cpo_td ); ?></p>
+										<strong class="ctl-ai-explore-title"><?php esc_html_e( 'Want to get started without AI?', 'cool-timeline' ); ?></strong>
+										<p class="ctl-ai-explore-desc"><?php esc_html_e( 'Build your timeline manually or explore a live demo.', 'cool-timeline' ); ?></p>
 									</div>
 									<div class="ctl-ai-explore-right">
 										<?php if ( ! empty( $cpo_method['cta']['label'] ) ) : ?>
@@ -401,7 +444,26 @@ else :
 							</div>
 
 							<?php if ( $cpo_is_ai_connected ) : ?>
-								<div class="ctl-ai-prompt-box ctl-ai-box-connected">
+								<?php
+								$cpo_last_ai        = ( ! empty( $cpo_method['last_ai'] ) && is_array( $cpo_method['last_ai'] ) ) ? $cpo_method['last_ai'] : array();
+								$cpo_saved_prompt   = ! empty( $cpo_last_ai['prompt'] ) ? (string) $cpo_last_ai['prompt'] : '';
+								$cpo_saved_mode     = ! empty( $cpo_last_ai['mode'] ) ? (string) $cpo_last_ai['mode'] : '';
+								$cpo_saved_preset   = ! empty( $cpo_last_ai['preset'] ) ? (string) $cpo_last_ai['preset'] : '';
+								$cpo_saved_count    = ! empty( $cpo_last_ai['count'] ) ? (int) $cpo_last_ai['count'] : 4;
+								$cpo_saved_provider = ! empty( $cpo_last_ai['provider'] ) ? (string) $cpo_last_ai['provider'] : '';
+								$cpo_saved_model    = ! empty( $cpo_last_ai['model'] ) ? (string) $cpo_last_ai['model'] : '';
+								$cpo_can_update     = (
+									! empty( $cpo_method['supports_update'] )
+									&& ! empty( $cpo_last_ai['page_valid'] )
+									&& ! empty( $cpo_last_ai['page_id'] )
+								);
+								?>
+								<div class="ctl-ai-prompt-box ctl-ai-box-connected"
+									<?php if ( '' !== $cpo_saved_mode ) : ?>data-saved-mode="<?php echo esc_attr( $cpo_saved_mode ); ?>"<?php endif; ?>
+									<?php if ( '' !== $cpo_saved_preset ) : ?>data-saved-preset="<?php echo esc_attr( $cpo_saved_preset ); ?>"<?php endif; ?>
+									<?php if ( '' !== $cpo_saved_provider ) : ?>data-saved-provider="<?php echo esc_attr( $cpo_saved_provider ); ?>"<?php endif; ?>
+									<?php if ( '' !== $cpo_saved_model ) : ?>data-saved-model="<?php echo esc_attr( $cpo_saved_model ); ?>"<?php endif; ?>
+									<?php if ( $cpo_saved_count ) : ?>data-saved-count="<?php echo (int) $cpo_saved_count; ?>"<?php endif; ?>>
 									<div class="ctl-ai-header">
 										<div class="ctl-ai-header-left">
 											<div class="ctl-ai-header-icon">
@@ -412,17 +474,17 @@ else :
 												</svg>
 											</div>
 											<div class="ctl-ai-header-text">
-												<h4 class="ctl-ai-title"><?php esc_html_e( 'AI Timeline Generator', $cpo_td ); ?></h4>
-												<p class="ctl-ai-subtitle"><?php esc_html_e( 'Create engaging timeline stories automatically with AI.', $cpo_td ); ?></p>
+												<h4 class="ctl-ai-title"><?php esc_html_e( 'AI Timeline Generator', 'cool-timeline' ); ?></h4>
+												<p class="ctl-ai-subtitle"><?php esc_html_e( 'Create engaging timeline stories automatically with AI.', 'cool-timeline' ); ?></p>
 											</div>
 										</div>
 										<div class="ctl-ai-header-right">
 											<span class="ctl-ai-badge ctl-ai-badge-connected">
 												<span class="ctl-ai-badge-dot" aria-hidden="true"></span>
-												<span><?php esc_html_e( 'AI Connected', $cpo_td ); ?></span>
+												<span><?php esc_html_e( 'AI Connected', 'cool-timeline' ); ?></span>
 											</span>
 											<a class="ctl-ai-manage-btn" href="<?php echo esc_url( $cpo_connectors_url ); ?>" target="_blank" rel="noopener noreferrer">
-												<span><?php esc_html_e( 'Manage AI Connectors', $cpo_td ); ?></span>
+												<span><?php esc_html_e( 'Manage AI Connectors', 'cool-timeline' ); ?></span>
 												<span class="dashicons dashicons-external" aria-hidden="true"></span>
 											</a>
 										</div>
@@ -431,7 +493,7 @@ else :
 									<div class="ctl-ai-custom-prompt-wrap">
 										<div class="ctl-ai-prompt-label-row">
 											<label class="ctl-ai-prompt-label">
-												<span class="ctl-ai-prompt-label-text"><?php esc_html_e( 'Describe Your Timeline', $cpo_td ); ?></span> <span class="ctl-ai-required">*</span>
+												<span class="ctl-ai-prompt-label-text"><?php esc_html_e( 'Describe Your Timeline', 'cool-timeline' ); ?></span> <span class="ctl-ai-required">*</span>
 											</label>
 											<div class="ctl-ai-prompt-actions">
 												<button type="button" class="ctl-ai-prompt-action-btn ctl-ai-prompt-reset">
@@ -439,7 +501,7 @@ else :
 														<path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
 														<path d="M3 3v5h5" />
 													</svg>
-													<span><?php esc_html_e( 'Reset to Default', $cpo_td ); ?></span>
+													<span><?php esc_html_e( 'Reset to Default', 'cool-timeline' ); ?></span>
 												</button>
 												<span class="ctl-ai-prompt-action-sep" aria-hidden="true">&middot;</span>
 												<button type="button" class="ctl-ai-prompt-action-btn ctl-ai-prompt-clear">
@@ -447,85 +509,84 @@ else :
 														<line x1="18" y1="6" x2="6" y2="18" />
 														<line x1="6" y1="6" x2="18" y2="18" />
 													</svg>
-													<span><?php esc_html_e( 'Clear', $cpo_td ); ?></span>
+													<span><?php esc_html_e( 'Clear', 'cool-timeline' ); ?></span>
 												</button>
 											</div>
 										</div>
 										<?php
-										$cpo_prompt_format_source = __( "\n\nFormat & Style:\n- Chronological order from earliest to latest, each with a 4-digit year and a MM/DD/YYYY date\n- Concise 1-2 word milestone sub-labels and clear headlines (max 7 words)\n- Engaging 25 to 45 word descriptions in a trustworthy editorial tone, written in third person using the brand or subject name\n- Include a real number from the content when available (customers, years, countries, team size)\n- Each milestone covers a different event, with no repeated facts\n- Write in the same language as the source content\n- One relevant icon per milestone\n- Use a Media Library image only if it clearly matches the milestone; otherwise leave the image empty", $cpo_td );
-										$cpo_prompt_format_topic  = __( "\n\nFormat & Style:\n- Chronological order from earliest to latest, each with a 4-digit year and a MM/DD/YYYY date\n- Concise 1-2 word milestone sub-labels and clear headlines (max 7 words)\n- Engaging 25 to 45 word descriptions in a trustworthy editorial tone, written in third person\n- Include real numbers or scale metrics when relevant\n- Each milestone covers a different event, with no repeated facts\n- Write in the same language as this prompt\n- One relevant icon per milestone\n- Use a Media Library image only if it clearly matches the milestone; otherwise leave the image empty", $cpo_td );
+										$cpo_prompt_format_source = __( "\n\nFormat & Style:\n- Chronological order from earliest to latest, each with a 4-digit year and a MM/DD/YYYY date\n- Concise 1-2 word milestone sub-labels and clear headlines (max 7 words)\n- Engaging 25 to 45 word descriptions in a trustworthy editorial tone, written in third person using the brand or subject name\n- Include a real number from the content when available (customers, years, countries, team size)\n- Each milestone covers a different event, with no repeated facts\n- Write in the same language as the source content\n- One relevant icon per milestone\n- Use a Media Library image only if it clearly matches the milestone; otherwise leave the image empty", 'cool-timeline' );
+										$cpo_prompt_format_topic  = __( "\n\nFormat & Style:\n- Chronological order from earliest to latest, each with a 4-digit year and a MM/DD/YYYY date\n- Concise 1-2 word milestone sub-labels and clear headlines (max 7 words)\n- Engaging 25 to 45 word descriptions in a trustworthy editorial tone, written in third person\n- Include real numbers or scale metrics when relevant\n- Each milestone covers a different event, with no repeated facts\n- Write in the same language as this prompt\n- One relevant icon per milestone\n- Use a Media Library image only if it clearly matches the milestone; otherwise leave the image empty", 'cool-timeline' );
 										$cpo_prompt_presets       = array(
 											array(
 												'key'    => 'from_website',
-												'label'  => __( 'From Website', $cpo_td ),
+												'label'  => __( 'From Website', 'cool-timeline' ),
 												'mode'   => 'website',
 												'active' => true,
-												'prompt' => __( 'Goal: Analyze this website content (About Us, Our Story, Mission, and Homepage) and generate exactly %d key chronological milestones telling the brand journey from founding to today.', $cpo_td )
-													. "\n\n" . __( "Include (prioritize the strongest themes in this order):\n1. Founding story and early vision\n2. Core product or service launches\n3. Growth proof: customer impact, partnerships, team growth, or industry recognition\n4. Current direction and what the brand focuses on today", $cpo_td )
-													. "\n\n" . __( "Accuracy Rules:\n- Use only facts, names, numbers, and dates found in the website content. Do not invent awards, partners, statistics, or events.\n- If only the year is known, use 01/01/YYYY. If no date is given, estimate from context, keep the order logical, and do not state the estimate as fact in the description.\n- If the website content has fewer dated events than requested, build the remaining milestones from the mission and current offerings instead of making up history.", $cpo_td )
-													. "\n\n" . __( 'Avoid: Temporary seasonal sales, discount coupons, promotional banners, flash offers, cookie or legal text, menus, or unrelated generic blog articles.', $cpo_td )
+												'prompt' => __( 'Goal: Analyze this website content (About Us, Our Story, Mission, and Homepage) and generate exactly %d key chronological milestones telling the brand journey from founding to today.', 'cool-timeline' )
+													. "\n\n" . __( "Include (prioritize the strongest themes in this order):\n1. Founding story and early vision\n2. Core product or service launches\n3. Growth proof: customer impact, partnerships, team growth, or industry recognition\n4. Current direction and what the brand focuses on today", 'cool-timeline' )
+													. "\n\n" . __( "Accuracy Rules:\n- Use only facts, names, numbers, and dates found in the website content. Do not invent awards, partners, statistics, or events.\n- If only the year is known, use 01/01/YYYY. If no date is given, estimate from context, keep the order logical, and do not state the estimate as fact in the description.\n- If the website content has fewer dated events than requested, build the remaining milestones from the mission and current offerings instead of making up history.", 'cool-timeline' )
+													. "\n\n" . __( 'Avoid: Temporary seasonal sales, discount coupons, promotional banners, flash offers, cookie or legal text, menus, or unrelated generic blog articles.', 'cool-timeline' )
 													. $cpo_prompt_format_source,
 											),
 											array(
 												'key'    => 'company_history',
-												'label'  => __( 'Company History', $cpo_td ),
+												'label'  => __( 'Company History', 'cool-timeline' ),
 												'mode'   => 'custom',
-												'prompt' => __( 'Goal: Build a timeline of Google company history and generate exactly %d key chronological milestones covering its growth from founding to today.', $cpo_td )
-													. "\n\n" . __( "Include (prioritize the strongest themes in this order):\n1. 1998 Stanford founding, early mission, and Google Search launch\n2. Core product growth: AdWords, Gmail, Maps, and Chrome browser\n3. Major acquisitions and platforms: YouTube, Android, and Google Cloud\n4. Modern innovations and current AI focus led by Gemini", $cpo_td )
-													. "\n\n" . __( "Accuracy Rules:\n- Use only historically verified facts, names, numbers, and dates for Google. Do not invent awards, partners, statistics, or unconfirmed events.\n- If only the year is known, use 01/01/YYYY. If an exact day is unknown, keep the chronological order accurate and do not state an estimated day as fact.\n- Focus strictly on verifiable company milestones rather than filler commentary.", $cpo_td )
-													. "\n\n" . __( 'Avoid: Minor search UI tweaks, temporary promotional ads, unverified product rumors, quarterly stock chatter, or unrelated blog posts.', $cpo_td )
+												'prompt' => __( 'Goal: Build a timeline of Google company history and generate exactly %d key chronological milestones covering its growth from founding to today.', 'cool-timeline' )
+													. "\n\n" . __( "Include (prioritize the strongest themes in this order):\n1. 1998 Stanford founding, early mission, and Google Search launch\n2. Core product growth: AdWords, Gmail, Maps, and Chrome browser\n3. Major acquisitions and platforms: YouTube, Android, and Google Cloud\n4. Modern innovations and current AI focus led by Gemini", 'cool-timeline' )
+													. "\n\n" . __( "Accuracy Rules:\n- Use only historically verified facts, names, numbers, and dates for Google. Do not invent awards, partners, statistics, or unconfirmed events.\n- If only the year is known, use 01/01/YYYY. If an exact day is unknown, keep the chronological order accurate and do not state an estimated day as fact.\n- Focus strictly on verifiable company milestones rather than filler commentary.", 'cool-timeline' )
+													. "\n\n" . __( 'Avoid: Minor search UI tweaks, temporary promotional ads, unverified product rumors, quarterly stock chatter, or unrelated blog posts.', 'cool-timeline' )
 													. $cpo_prompt_format_topic,
 											),
 											array(
 												'key'    => 'project_milestones',
-												'label'  => __( 'Project Milestones', $cpo_td ),
+												'label'  => __( 'Project Milestones', 'cool-timeline' ),
 												'mode'   => 'custom',
-												'prompt' => __( 'Goal: Create a project delivery timeline for launching a modern eCommerce mobile app and generate exactly %d key chronological milestones from kickoff to rollout.', $cpo_td )
-													. "\n\n" . __( "Include (prioritize the strongest phases in this order):\n1. Project kickoff, user research, UX wireframes, and technical architecture\n2. Core backend API development, catalog setup, and payment checkout integration\n3. Security QA audit, performance testing, and closed beta user rollout\n4. Public App Store and Google Play launch with post-launch optimization", $cpo_td )
-													. "\n\n" . __( "Accuracy Rules:\n- Keep project dates, phase dependencies, and deliverables realistic for a software rollout without inventing fake client awards or unrealistic metrics.\n- If only the year or quarter is specified, use 01/01/YYYY or logical monthly spacing while keeping chronological order clear.\n- Ensure every milestone represents a major delivery gate rather than minor subtasks.", $cpo_td )
-													. "\n\n" . __( 'Avoid: Trivial daily standup notes, minor typo fixes, internal team chatter, routine admin chores, or vague filler entries.', $cpo_td )
+												'prompt' => __( 'Goal: Create a project delivery timeline for launching a modern eCommerce mobile app and generate exactly %d key chronological milestones from kickoff to rollout.', 'cool-timeline' )
+													. "\n\n" . __( "Include (prioritize the strongest phases in this order):\n1. Project kickoff, user research, UX wireframes, and technical architecture\n2. Core backend API development, catalog setup, and payment checkout integration\n3. Security QA audit, performance testing, and closed beta user rollout\n4. Public App Store and Google Play launch with post-launch optimization", 'cool-timeline' )
+													. "\n\n" . __( "Accuracy Rules:\n- Keep project dates, phase dependencies, and deliverables realistic for a software rollout without inventing fake client awards or unrealistic metrics.\n- If only the year or quarter is specified, use 01/01/YYYY or logical monthly spacing while keeping chronological order clear.\n- Ensure every milestone represents a major delivery gate rather than minor subtasks.", 'cool-timeline' )
+													. "\n\n" . __( 'Avoid: Trivial daily standup notes, minor typo fixes, internal team chatter, routine admin chores, or vague filler entries.', 'cool-timeline' )
 													. $cpo_prompt_format_topic,
 											),
-
 											array(
 												'key'    => 'product_roadmap',
-												'label'  => __( 'Product Roadmap', $cpo_td ),
+												'label'  => __( 'Product Roadmap', 'cool-timeline' ),
 												'mode'   => 'custom',
-												'prompt' => __( 'Goal: Design a product roadmap timeline highlighting WordPress evolution and generate exactly %d key chronological milestones from its initial release to modern capabilities.', $cpo_td )
-													. "\n\n" . __( "Include (prioritize the strongest releases in this order):\n1. 2003 initial release and early theme and plugin ecosystem growth\n2. Core architecture upgrades: Custom Post Types and the REST API\n3. Modern editing experience: Gutenberg Block Editor and Full Site Editing\n4. Recent performance enhancements, interoperability, and native AI Workflows", $cpo_td )
-													. "\n\n" . __( "Accuracy Rules:\n- Use verified WordPress release history, feature names, and milestone years. Do not invent fake release dates, unconfirmed features, or fabricated statistics.\n- If only the year is known, use 01/01/YYYY. Keep all versions and platform shifts in strict chronological sequence.\n- Highlight genuine capability shifts rather than minor point releases.", $cpo_td )
-													. "\n\n" . __( 'Avoid: Unconfirmed third-party plugin rumors, internal trac ticket IDs, temporary promotional sales, or minor maintenance patches.', $cpo_td )
+												'prompt' => __( 'Goal: Design a product roadmap timeline highlighting WordPress evolution and generate exactly %d key chronological milestones from its initial release to modern capabilities.', 'cool-timeline' )
+													. "\n\n" . __( "Include (prioritize the strongest releases in this order):\n1. 2003 initial release and early theme and plugin ecosystem growth\n2. Core architecture upgrades: Custom Post Types and the REST API\n3. Modern editing experience: Gutenberg Block Editor and Full Site Editing\n4. Recent performance enhancements, interoperability, and native AI Workflows", 'cool-timeline' )
+													. "\n\n" . __( "Accuracy Rules:\n- Use verified WordPress release history, feature names, and milestone years. Do not invent fake release dates, unconfirmed features, or fabricated statistics.\n- If only the year is known, use 01/01/YYYY. Keep all versions and platform shifts in strict chronological sequence.\n- Highlight genuine capability shifts rather than minor point releases.", 'cool-timeline' )
+													. "\n\n" . __( 'Avoid: Unconfirmed third-party plugin rumors, internal trac ticket IDs, temporary promotional sales, or minor maintenance patches.', 'cool-timeline' )
 													. $cpo_prompt_format_topic,
 											),
 											array(
 												'key'    => 'career_journey',
-												'label'  => __( 'Career Journey', $cpo_td ),
+												'label'  => __( 'Career Journey', 'cool-timeline' ),
 												'mode'   => 'custom',
-												'prompt' => __( 'Goal: Craft a career timeline following a Software Engineer advancing to VP of Engineering and generate exactly %d key chronological milestones across education and leadership.', $cpo_td )
-													. "\n\n" . __( "Include (prioritize the strongest career stages in this order):\n1. Computer Science degree and first software developer role at a growing startup\n2. Architecting and shipping a flagship cloud platform used at scale\n3. Promotion to Tech Lead, team mentorship, and measurable engineering recognition\n4. Stepping into VP of Engineering leading AI strategy and multi-team delivery", $cpo_td )
-													. "\n\n" . __( "Accuracy Rules:\n- Maintain a realistic multi-year career progression without inventing exaggerated credentials or implausible overnight promotions.\n- If only the year is specified, use 01/01/YYYY and keep dates chronologically coherent from education to executive leadership.\n- Make each stage reflect concrete technical or leadership growth.", $cpo_td )
-													. "\n\n" . __( 'Avoid: Routine daily job duties, unrelated personal hobbies, generic resume buzzwords, or repetitive job title changes.', $cpo_td )
+												'prompt' => __( 'Goal: Craft a career timeline following a Software Engineer advancing to VP of Engineering and generate exactly %d key chronological milestones across education and leadership.', 'cool-timeline' )
+													. "\n\n" . __( "Include (prioritize the strongest career stages in this order):\n1. Computer Science degree and first software developer role at a growing startup\n2. Architecting and shipping a flagship cloud platform used at scale\n3. Promotion to Tech Lead, team mentorship, and measurable engineering recognition\n4. Stepping into VP of Engineering leading AI strategy and multi-team delivery", 'cool-timeline' )
+													. "\n\n" . __( "Accuracy Rules:\n- Maintain a realistic multi-year career progression without inventing exaggerated credentials or implausible overnight promotions.\n- If only the year is specified, use 01/01/YYYY and keep dates chronologically coherent from education to executive leadership.\n- Make each stage reflect concrete technical or leadership growth.", 'cool-timeline' )
+													. "\n\n" . __( 'Avoid: Routine daily job duties, unrelated personal hobbies, generic resume buzzwords, or repetitive job title changes.', 'cool-timeline' )
 													. $cpo_prompt_format_topic,
 											),
 											array(
 												'key'    => 'historical_timeline',
-												'label'  => __( 'Historical Timeline', $cpo_td ),
+												'label'  => __( 'Historical Timeline', 'cool-timeline' ),
 												'mode'   => 'custom',
-												'prompt' => __( 'Goal: Compile a historical timeline of Space Exploration and generate exactly %d key chronological milestones from the 1957 orbital race to modern deep-space discoveries.', $cpo_td )
-													. "\n\n" . __( "Include (prioritize the strongest breakthroughs in this order):\n1. 1957 Sputnik satellite launch and 1961 first human spaceflight\n2. 1969 Apollo 11 Moon landing and planetary Voyager probes\n3. Hubble Space Telescope and International Space Station assembly\n4. Reusable rockets, Mars rovers, and James Webb Space Telescope", $cpo_td )
-													. "\n\n" . __( "Accuracy Rules:\n- Use only historically verified mission names, agencies, dates, and outcomes. Do not invent spacecraft, statistics, or fictional events.\n- If only the year is known, use 01/01/YYYY. Keep exact historical years accurate and in strict chronological order.\n- Focus on landmark missions that transformed human understanding of space.", $cpo_td )
-													. "\n\n" . __( 'Avoid: Science fiction stories, unverified UFO claims, minor orbital debris reports, or speculative conspiracy theories.', $cpo_td )
+												'prompt' => __( 'Goal: Compile a historical timeline of Space Exploration and generate exactly %d key chronological milestones from the 1957 orbital race to modern deep-space discoveries.', 'cool-timeline' )
+													. "\n\n" . __( "Include (prioritize the strongest breakthroughs in this order):\n1. 1957 Sputnik satellite launch and 1961 first human spaceflight\n2. 1969 Apollo 11 Moon landing and planetary Voyager probes\n3. Hubble Space Telescope and International Space Station assembly\n4. Reusable rockets, Mars rovers, and James Webb Space Telescope", 'cool-timeline' )
+													. "\n\n" . __( "Accuracy Rules:\n- Use only historically verified mission names, agencies, dates, and outcomes. Do not invent spacecraft, statistics, or fictional events.\n- If only the year is known, use 01/01/YYYY. Keep exact historical years accurate and in strict chronological order.\n- Focus on landmark missions that transformed human understanding of space.", 'cool-timeline' )
+													. "\n\n" . __( 'Avoid: Science fiction stories, unverified UFO claims, minor orbital debris reports, or speculative conspiracy theories.', 'cool-timeline' )
 													. $cpo_prompt_format_topic,
 											),
 											array(
 												'key'    => 'from_webpage_url',
-												'label'  => __( 'From Webpage URL', $cpo_td ),
+												'label'  => __( 'From Webpage URL', 'cool-timeline' ),
 												'mode'   => 'custom',
 												'is_url' => true,
-												'prompt' => __( 'Goal: Analyze the specific webpage URL provided above and generate exactly %d key chronological milestones capturing its main timeline and progression.', $cpo_td )
-													. "\n\n" . __( "Include (prioritize the strongest events in this order):\n1. Earliest origin, founding, or starting point described on the page\n2. Core product, project, or historical breakthroughs in order\n3. Growth proof: verified metrics, customer impact, partnerships, or awards\n4. Latest update or current direction covered on the page", $cpo_td )
-													. "\n\n" . __( "Accuracy Rules:\n- Use only facts, names, numbers, and dates found in the webpage content. Do not invent awards, partners, statistics, or events.\n- If only the year is known, use 01/01/YYYY. If no date is given, estimate from context, keep the order logical, and do not state the estimate as fact in the description.\n- If the webpage content has fewer dated events than requested, build the remaining milestones from documented offerings and current focus instead of making up history.", $cpo_td )
-													. "\n\n" . __( 'Avoid: Navigation menus, sidebar widgets, cookie popups, footer links, legal boilerplate, or promotional ads.', $cpo_td )
+												'prompt' => __( 'Goal: Analyze the specific webpage URL provided above and generate exactly %d key chronological milestones capturing its main timeline and progression.', 'cool-timeline' )
+													. "\n\n" . __( "Include (prioritize the strongest events in this order):\n1. Earliest origin, founding, or starting point described on the page\n2. Core product, project, or historical breakthroughs in order\n3. Growth proof: verified metrics, customer impact, partnerships, or awards\n4. Latest update or current direction covered on the page", 'cool-timeline' )
+													. "\n\n" . __( "Accuracy Rules:\n- Use only facts, names, numbers, and dates found in the webpage content. Do not invent awards, partners, statistics, or events.\n- If only the year is known, use 01/01/YYYY. If no date is given, estimate from context, keep the order logical, and do not state the estimate as fact in the description.\n- If the webpage content has fewer dated events than requested, build the remaining milestones from documented offerings and current focus instead of making up history.", 'cool-timeline' )
+													. "\n\n" . __( 'Avoid: Navigation menus, sidebar widgets, cookie popups, footer links, legal boilerplate, or promotional ads.', 'cool-timeline' )
 													. $cpo_prompt_format_source,
 											),
 										);
@@ -536,34 +597,34 @@ else :
 												<div class="ctl-ai-page-url-inline">
 													<label class="ctl-ai-page-url-label" for="ctl-ai-page-url-<?php echo esc_attr( $cpo_key ); ?>">
 														<span class="dashicons dashicons-admin-links"></span>
-														<span><?php esc_html_e( 'Webpage URL', $cpo_td ); ?></span>
+														<span><?php esc_html_e( 'Webpage URL', 'cool-timeline' ); ?></span>
 													</label>
 													<div class="ctl-ai-page-url-input-wrap">
-														<input type="text" class="ctl-ai-page-url-input" id="ctl-ai-page-url-<?php echo esc_attr( $cpo_key ); ?>" placeholder="<?php esc_attr_e( 'e.g. https://yoursite.com/history or /about-company', $cpo_td ); ?>">
-														<button type="button" class="ctl-ai-page-url-clear" title="<?php esc_attr_e( 'Hide URL bar', $cpo_td ); ?>" aria-label="<?php esc_attr_e( 'Hide URL bar', $cpo_td ); ?>">&times;</button>
+														<input type="text" class="ctl-ai-page-url-input" id="ctl-ai-page-url-<?php echo esc_attr( $cpo_key ); ?>" placeholder="<?php esc_attr_e( 'e.g. https://yoursite.com/history or /about-company', 'cool-timeline' ); ?>">
+														<button type="button" class="ctl-ai-page-url-clear" title="<?php esc_attr_e( 'Hide URL bar', 'cool-timeline' ); ?>" aria-label="<?php esc_attr_e( 'Hide URL bar', 'cool-timeline' ); ?>">&times;</button>
 													</div>
 													<button type="button" class="ctl-ai-page-url-insert">
-														<?php esc_html_e( 'Insert', $cpo_td ); ?>
+														<?php esc_html_e( 'Insert', 'cool-timeline' ); ?>
 													</button>
 												</div>
-												<span class="ctl-ai-page-url-hint"><?php esc_html_e( 'Paste a URL or site path and click Insert — you can add multiple URLs into your prompt.', $cpo_td ); ?></span>
+												<span class="ctl-ai-page-url-hint"><?php esc_html_e( 'Paste a URL or site path and click Insert — you can add multiple URLs into your prompt.', 'cool-timeline' ); ?></span>
 											</div>
-											<textarea class="ctl-ai-prompt-textarea" rows="8" placeholder="<?php esc_attr_e( 'Describe your timeline or select a preset below...', $cpo_td ); ?>"><?php echo esc_textarea( $cpo_default_website_prompt ); ?></textarea>
+											<textarea class="ctl-ai-prompt-textarea" rows="8" placeholder="<?php esc_attr_e( 'Describe your timeline or select a preset below...', 'cool-timeline' ); ?>"><?php echo esc_textarea( '' !== $cpo_saved_prompt ? $cpo_saved_prompt : $cpo_default_website_prompt ); ?></textarea>
 										</div>
 										<div class="ctl-ai-website-examples">
-											<span class="ctl-ai-website-examples-label"><?php esc_html_e( 'Example pages checked:', $cpo_td ); ?></span>
+											<span class="ctl-ai-website-examples-label"><?php esc_html_e( 'Example pages checked:', 'cool-timeline' ); ?></span>
 											<code>/about-us</code>
 											<span aria-hidden="true">&middot;</span>
 											<code>/our-story</code>
 											<span aria-hidden="true">&middot;</span>
 											<code>/company-history</code>
 											<span aria-hidden="true">&middot;</span>
-											<code><?php esc_html_e( 'Homepage', $cpo_td ); ?></code>
+											<code><?php esc_html_e( 'Homepage', 'cool-timeline' ); ?></code>
 										</div>
 										<div class="ctl-ai-chips">
 											<?php foreach ( $cpo_prompt_presets as $cpo_preset ) : ?>
 												<?php if ( ! empty( $cpo_preset['is_url'] ) ) : ?>
-													<button type="button" class="ctl-ai-chip ctl-ai-chip-page-url" data-action="toggle-page-url" data-mode="custom" data-preset="<?php echo esc_attr( $cpo_preset['key'] ); ?>" data-prompt="<?php echo esc_attr( $cpo_preset['prompt'] ); ?>" title="<?php esc_attr_e( 'Create timeline from a specific page URL', $cpo_td ); ?>">
+													<button type="button" class="ctl-ai-chip ctl-ai-chip-page-url" data-action="toggle-page-url" data-mode="custom" data-preset="<?php echo esc_attr( $cpo_preset['key'] ); ?>" data-prompt="<?php echo esc_attr( $cpo_preset['prompt'] ); ?>" title="<?php esc_attr_e( 'Create timeline from a specific page URL', 'cool-timeline' ); ?>">
 														<span class="dashicons dashicons-admin-links"></span> <?php echo esc_html( $cpo_preset['label'] ); ?>
 													</button>
 												<?php else : ?>
@@ -594,12 +655,12 @@ else :
 									$cpo_initial_models = ! empty( $cpo_ai_models[ $cpo_default_provider ] ) ? $cpo_ai_models[ $cpo_default_provider ] : array();
 									?>
 									<div class="ctl-ai-settings-section">
-										<h5 class="ctl-ai-settings-heading"><?php esc_html_e( 'Generation Settings', $cpo_td ); ?></h5>
+										<h5 class="ctl-ai-settings-heading"><?php esc_html_e( 'Generation Settings', 'cool-timeline' ); ?></h5>
 										<div class="ctl-ai-settings-bar">
 											<div class="ctl-ai-settings-left">
 												<div class="ctl-ai-provider-field">
 													<label class="ctl-ai-provider-label" for="ctl-ai-provider-<?php echo esc_attr( $cpo_key ); ?>">
-														<?php esc_html_e( 'AI Provider', $cpo_td ); ?>
+														<?php esc_html_e( 'AI Provider', 'cool-timeline' ); ?>
 													</label>
 													<select class="ctl-ai-provider-select" id="ctl-ai-provider-<?php echo esc_attr( $cpo_key ); ?>" name="ctl_ai_provider">
 														<?php if ( ! empty( $cpo_ai_providers ) ) : ?>
@@ -613,7 +674,7 @@ else :
 												</div>
 												<div class="ctl-ai-model-field">
 													<label class="ctl-ai-model-label" for="ctl-ai-model-<?php echo esc_attr( $cpo_key ); ?>">
-														<?php esc_html_e( 'AI Model', $cpo_td ); ?>
+														<?php esc_html_e( 'AI Model', 'cool-timeline' ); ?>
 													</label>
 													<select class="ctl-ai-model-select" id="ctl-ai-model-<?php echo esc_attr( $cpo_key ); ?>" name="ctl_ai_model" data-models="<?php echo esc_attr( wp_json_encode( $cpo_ai_models ) ); ?>">
 														<?php if ( ! empty( $cpo_initial_models ) ) : ?>
@@ -621,21 +682,21 @@ else :
 																<option value="<?php echo esc_attr( $m_val ); ?>"><?php echo esc_html( $m_lbl ); ?></option>
 															<?php endforeach; ?>
 														<?php else : ?>
-															<option value="gemini-3.5-flash-lite"><?php esc_html_e( 'Gemini 3.5 Flash-Lite — Fastest & Stable (Recommended)', $cpo_td ); ?></option>
+															<option value="gemini-3.5-flash-lite"><?php esc_html_e( 'Gemini 3.5 Flash-Lite — Fastest & Stable (Recommended)', 'cool-timeline' ); ?></option>
 														<?php endif; ?>
 													</select>
 												</div>
 												<div class="ctl-ai-count-field">
 													<label class="ctl-ai-count-label" for="ctl-ai-count-<?php echo esc_attr( $cpo_key ); ?>">
-														<?php esc_html_e( 'Stories to generate', $cpo_td ); ?>
+														<?php esc_html_e( 'Stories to generate', 'cool-timeline' ); ?>
 													</label>
-													<input type="number" class="ctl-ai-count-input ctl-ai-count-select" id="ctl-ai-count-<?php echo esc_attr( $cpo_key ); ?>" min="1" max="25" step="1" value="4" placeholder="<?php esc_attr_e( '4', $cpo_td ); ?>">
-													<span class="ctl-ai-count-max-hint"><?php esc_html_e( 'Max 25', $cpo_td ); ?></span>
+													<input type="number" class="ctl-ai-count-input ctl-ai-count-select" id="ctl-ai-count-<?php echo esc_attr( $cpo_key ); ?>" min="1" max="25" step="1" value="<?php echo (int) $cpo_saved_count; ?>" placeholder="<?php esc_attr_e( '4', 'cool-timeline' ); ?>">
+													<span class="ctl-ai-count-max-hint"><?php esc_html_e( 'Max 25', 'cool-timeline' ); ?></span>
 												</div>
 											</div>
 											<div class="ctl-ai-actions-right">
 												<button type="button" class="cpo-button cpo-button-primary cpo-create ctl-ai-generate-btn" data-method-type="<?php echo esc_attr( $cpo_method['type'] ); ?>">
-													<span class="cpo-btn-label"><?php esc_html_e( 'Generate Timeline with AI', $cpo_td ); ?></span>
+													<span class="cpo-btn-label"><?php esc_html_e( 'Generate Timeline with AI', 'cool-timeline' ); ?></span>
 													<span class="spinner" aria-hidden="true"></span>
 												</button>
 												<div class="ctl-ai-progress-container" style="display: none;" role="progressbar" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100">
@@ -643,19 +704,39 @@ else :
 														<div class="ctl-ai-progress-bar-fill"></div>
 													</div>
 													<div class="ctl-ai-progress-meta">
-														<span class="ctl-ai-progress-status"><?php esc_html_e( 'Generating timeline with AI...', $cpo_td ); ?></span>
+														<span class="ctl-ai-progress-status"><?php esc_html_e( 'Generating timeline with AI...', 'cool-timeline' ); ?></span>
 														<span class="ctl-ai-progress-percentage">0%</span>
 													</div>
 												</div>
 											</div>
 										</div>
+										<?php if ( $cpo_can_update ) : ?>
+											<div class="ctl-ai-target-wrap">
+												<div class="ctl-ai-target-options" role="radiogroup" aria-label="<?php esc_attr_e( 'Timeline destination', 'cool-timeline' ); ?>">
+													<label class="ctl-ai-target-option">
+														<input type="radio" class="ctl-ai-target-radio" name="ctl_ai_target_<?php echo esc_attr( $cpo_key ); ?>" value="new" checked>
+														<span><?php esc_html_e( 'Create new page', 'cool-timeline' ); ?></span>
+													</label>
+													<label class="ctl-ai-target-option">
+														<input type="radio" class="ctl-ai-target-radio" name="ctl_ai_target_<?php echo esc_attr( $cpo_key ); ?>" value="update" data-page-id="<?php echo (int) $cpo_last_ai['page_id']; ?>">
+														<span>
+															<?php esc_html_e( 'Update existing page:', 'cool-timeline' ); ?>
+															<strong class="ctl-ai-target-page-name"><?php echo esc_html( ! empty( $cpo_last_ai['page_title'] ) ? $cpo_last_ai['page_title'] : sprintf( __( 'Page #%d', 'cool-timeline' ), (int) $cpo_last_ai['page_id'] ) ); ?></strong>
+														</span>
+													</label>
+												</div>
+												<p class="ctl-ai-target-warning" hidden>
+													<?php esc_html_e( 'Replaces the previous AI-generated stories on this page (manual story edits will be overwritten).', 'cool-timeline' ); ?>
+												</p>
+											</div>
+										<?php endif; ?>
 										<div class="ctl-ai-review-note">
 											<svg class="ctl-ai-info-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 												<circle cx="12" cy="12" r="10"></circle>
 												<line x1="12" y1="16" x2="12" y2="12"></line>
 												<line x1="12" y1="8" x2="12.01" y2="8"></line>
 											</svg>
-											<span><?php esc_html_e( 'Review generated stories before publishing. Images are added from your website when available; otherwise, they\'re skipped to keep generation fast.', $cpo_td ); ?></span>
+											<span><?php esc_html_e( 'Review generated stories before publishing. Images are added from your website when available; otherwise, they\'re skipped to keep generation fast.', 'cool-timeline' ); ?></span>
 										</div>
 									</div>
 								</div>
@@ -669,14 +750,14 @@ else :
 												</svg>
 											</div>
 											<div class="ctl-ai-header-text">
-												<h4 class="ctl-ai-title"><?php esc_html_e( 'AI Timeline Generator', $cpo_td ); ?></h4>
-												<p class="ctl-ai-subtitle"><?php esc_html_e( 'Create engaging timeline stories automatically with AI.', $cpo_td ); ?></p>
+												<h4 class="ctl-ai-title"><?php esc_html_e( 'AI Timeline Generator', 'cool-timeline' ); ?></h4>
+												<p class="ctl-ai-subtitle"><?php esc_html_e( 'Create engaging timeline stories automatically with AI.', 'cool-timeline' ); ?></p>
 											</div>
 										</div>
 										<div class="ctl-ai-header-status">
 											<span class="ctl-ai-badge ctl-ai-badge-disconnected">
 												<span class="dashicons dashicons-info" aria-hidden="true"></span>
-												<span><?php esc_html_e( 'AI Not Connected', $cpo_td ); ?></span>
+												<span><?php esc_html_e( 'AI Not Connected', 'cool-timeline' ); ?></span>
 											</span>
 										</div>
 									</div>
@@ -690,10 +771,10 @@ else :
 													<path d="M15 8V2"/>
 													<path d="M18 8v5a6 6 0 0 1-12 0V8z"/>
 												</svg>
-												<strong><?php esc_html_e( 'Connect an AI provider to get started', $cpo_td ); ?></strong>
+												<strong><?php esc_html_e( 'Connect an AI provider to get started', 'cool-timeline' ); ?></strong>
 											</div>
 											<p class="ctl-ai-connect-banner-text">
-												<?php esc_html_e( 'Connect an AI provider through WordPress Connectors to generate timeline stories automatically. This is a one-time setup.', $cpo_td ); ?>
+												<?php esc_html_e( 'Connect an AI provider through WordPress Connectors to generate timeline stories automatically. This is a one-time setup.', 'cool-timeline' ); ?>
 											</p>
 										</div>
 										<div class="ctl-ai-connect-banner-right">
@@ -701,7 +782,7 @@ else :
 												<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
 													<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a6 6 0 0 1-12 0V8z"/>
 												</svg>
-												<span><?php esc_html_e( 'Connect AI Provider', $cpo_td ); ?></span>
+												<span><?php esc_html_e( 'Connect AI Provider', 'cool-timeline' ); ?></span>
 												<span class="dashicons dashicons-external" aria-hidden="true"></span>
 											</a>
 										</div>
@@ -709,32 +790,32 @@ else :
 
 									<div class="ctl-ai-steps-box">
 										<div class="ctl-ai-steps-box-header">
-											<h5 class="ctl-ai-steps-heading"><?php esc_html_e( 'How to Enable AI Timeline Generation', $cpo_td ); ?></h5>
-											<span class="ctl-ai-steps-badge"><?php esc_html_e( '3 Simple Steps', $cpo_td ); ?></span>
+											<h5 class="ctl-ai-steps-heading"><?php esc_html_e( 'How to Enable AI Timeline Generation', 'cool-timeline' ); ?></h5>
+											<span class="ctl-ai-steps-badge"><?php esc_html_e( '3 Simple Steps', 'cool-timeline' ); ?></span>
 										</div>
 										<div class="ctl-ai-steps-grid">
 											<div class="ctl-ai-step-card">
 												<span class="ctl-ai-step-num">1</span>
 												<div class="ctl-ai-step-body">
 													<a class="ctl-ai-step-title ctl-ai-step-link" href="<?php echo esc_url( $cpo_connectors_url ); ?>" target="_blank" rel="noopener noreferrer">
-														<span><?php esc_html_e( 'Open Connectors', $cpo_td ); ?></span>
+														<span><?php esc_html_e( 'Open Connectors', 'cool-timeline' ); ?></span>
 														<span class="dashicons dashicons-external" aria-hidden="true"></span>
 													</a>
-													<p class="ctl-ai-step-desc"><?php esc_html_e( 'Go to WordPress Settings → Connectors.', $cpo_td ); ?></p>
+													<p class="ctl-ai-step-desc"><?php esc_html_e( 'Go to WordPress Settings → Connectors.', 'cool-timeline' ); ?></p>
 												</div>
 											</div>
 											<div class="ctl-ai-step-card">
 												<span class="ctl-ai-step-num">2</span>
 												<div class="ctl-ai-step-body">
-													<strong class="ctl-ai-step-title"><?php esc_html_e( 'Connect an AI Provider', $cpo_td ); ?></strong>
-													<p class="ctl-ai-step-desc"><?php esc_html_e( 'Install a supported provider, configure your credentials, and save the connection.', $cpo_td ); ?></p>
+													<strong class="ctl-ai-step-title"><?php esc_html_e( 'Connect an AI Provider', 'cool-timeline' ); ?></strong>
+													<p class="ctl-ai-step-desc"><?php esc_html_e( 'Install a supported provider, configure your credentials, and save the connection.', 'cool-timeline' ); ?></p>
 												</div>
 											</div>
 											<div class="ctl-ai-step-card">
 												<span class="ctl-ai-step-num">3</span>
 												<div class="ctl-ai-step-body">
-													<strong class="ctl-ai-step-title"><?php esc_html_e( 'Generate Your Timeline', $cpo_td ); ?></strong>
-													<p class="ctl-ai-step-desc"><?php esc_html_e( 'Return here, choose your settings, and generate timeline stories.', $cpo_td ); ?></p>
+													<strong class="ctl-ai-step-title"><?php esc_html_e( 'Generate Your Timeline', 'cool-timeline' ); ?></strong>
+													<p class="ctl-ai-step-desc"><?php esc_html_e( 'Return here, choose your settings, and generate timeline stories.', 'cool-timeline' ); ?></p>
 												</div>
 											</div>
 										</div>
@@ -751,9 +832,13 @@ else :
 
 		<?php
 		// --- Cross-sell addon cards (per-method, switches with active editor selection) ---
+		// Addons already surfaced inside a content tab are skipped here to avoid duplication.
 		if ( ! empty( $cpo_methods ) ) :
 			foreach ( $cpo_methods as $cpo_key => $cpo_method ) :
 				$cpo_method_group = ! empty( $cpo_method['type'] ) ? $cpo_method['type'] : '';
+				if ( isset( $cpo_addons_in_content[ $cpo_method_group ] ) ) {
+					continue;
+				}
 				$cpo_picked_addon = $cpo_pick_addon_for_group( $cpo_method_group );
 				if ( ! $cpo_picked_addon ) {
 					continue;

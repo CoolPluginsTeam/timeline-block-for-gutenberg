@@ -58,6 +58,8 @@ final class CTLB_Onboarding_Config {
 		$config['methods']      = array(
 			'block' => $this->method_block( $telemetry, $is_onboarding ),
 		);
+		$config['methods']['block']['supports_update'] = true;
+		$config['methods']['block']['last_ai']         = ctlb_onboarding_get_last_ai_state();
 
 		return $config;
 	}
@@ -396,6 +398,54 @@ final class CTLB_Onboarding_Config {
 }
 
 /**
+ * Get the last saved AI generation state for Timeline Block.
+ *
+ * @return array
+ */
+function ctlb_onboarding_get_last_ai_state() {
+	$state = get_option( 'ctlb_ai_last_generated', array() );
+	if ( ! is_array( $state ) || empty( $state ) ) {
+		return array();
+	}
+
+	$page_id    = isset( $state['page_id'] ) ? absint( $state['page_id'] ) : 0;
+	$page_post  = $page_id ? get_post( $page_id ) : null;
+	$page_valid = (
+		$page_post
+		&& 'page' === $page_post->post_type
+		&& 'trash' !== $page_post->post_status
+		&& current_user_can( 'edit_post', $page_id )
+	);
+
+	$state['page_id']    = $page_valid ? $page_id : 0;
+	$state['page_valid'] = $page_valid;
+	$state['page_title'] = $page_valid ? get_the_title( $page_id ) : '';
+
+	return $state;
+}
+
+/**
+ * Persist the last AI generation prompt, settings, and target page for Timeline Block.
+ *
+ * @param array $data State fields to store.
+ * @return void
+ */
+function ctlb_onboarding_save_last_ai_state( array $data ) {
+	$state = array(
+		'page_id'    => isset( $data['page_id'] ) ? absint( $data['page_id'] ) : 0,
+		'prompt'     => isset( $data['prompt'] ) ? sanitize_textarea_field( (string) $data['prompt'] ) : '',
+		'mode'       => isset( $data['mode'] ) ? sanitize_key( (string) $data['mode'] ) : 'website',
+		'preset'     => isset( $data['preset'] ) ? sanitize_key( (string) $data['preset'] ) : 'custom',
+		'count'      => isset( $data['count'] ) ? max( 1, min( 25, absint( $data['count'] ) ) ) : 4,
+		'provider'   => isset( $data['provider'] ) ? sanitize_key( (string) $data['provider'] ) : 'google',
+		'model'      => isset( $data['model'] ) ? sanitize_text_field( (string) $data['model'] ) : 'auto',
+		'updated_at' => current_time( 'mysql' ),
+	);
+
+	update_option( 'ctlb_ai_last_generated', $state, false );
+}
+
+/**
  * Register plugin-specific onboarding hooks.
  *
  * @param Config $config Resolved onboarding config.
@@ -491,9 +541,11 @@ function ctlb_onboarding_register_hooks( Config $config ) {
 			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified above.
 			$ai_count     = isset( $_POST['ai_count'] ) ? absint( $_POST['ai_count'] ) : 4;
 			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified above.
-			$ai_provider  = isset( $_POST['ai_provider'] ) ? sanitize_key( wp_unslash( $_POST['ai_provider'] ) ) : 'auto';
+			$ai_provider       = isset( $_POST['ai_provider'] ) ? sanitize_key( wp_unslash( $_POST['ai_provider'] ) ) : 'auto';
 			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified above.
-			$ai_model     = isset( $_POST['ai_model'] ) ? sanitize_text_field( wp_unslash( $_POST['ai_model'] ) ) : 'auto';
+			$ai_model          = isset( $_POST['ai_model'] ) ? sanitize_text_field( wp_unslash( $_POST['ai_model'] ) ) : 'auto';
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified above.
+			$ai_update_page_id = isset( $_POST['ai_update_page_id'] ) ? absint( $_POST['ai_update_page_id'] ) : 0;
 			$ai_page_urls = array();
 			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified above.
 			if ( isset( $_POST['ai_page_urls'] ) && is_array( $_POST['ai_page_urls'] ) ) {
@@ -586,30 +638,55 @@ function ctlb_onboarding_register_hooks( Config $config ) {
 				return;
 			}
 
-			$page_title = __( 'AI Timeline (Block Editor)', 'timeline-block' );
-			if ( 'custom' === $ai_mode && ! empty( $ai_prompt ) ) {
-				/* translators: %s: trimmed AI prompt */
-				$page_title = sprintf( __( 'AI Timeline: %s', 'timeline-block' ), wp_trim_words( $ai_prompt, 5, '…' ) );
-			}
-
-			$page_id = wp_insert_post(
-				array(
-					'post_title'  => $page_title,
-					'post_status' => 'draft',
-					'post_type'   => 'page',
-				),
-				true
+			$target_post = $ai_update_page_id ? get_post( $ai_update_page_id ) : null;
+			$can_update  = (
+				$target_post
+				&& 'page' === $target_post->post_type
+				&& 'trash' !== $target_post->post_status
+				&& current_user_can( 'edit_post', $ai_update_page_id )
 			);
 
-			if ( is_wp_error( $page_id ) || ! $page_id ) {
-				wp_send_json_error( array( 'message' => __( 'Could not create the timeline page.', 'timeline-block' ) ), 500 );
-			}
+			if ( $can_update ) {
+				$page_id = $ai_update_page_id;
+				update_post_meta( (int) $page_id, '_ctlb_ai_replace_existing', 1 );
+			} else {
+				$page_title = __( 'AI Timeline (Block Editor)', 'timeline-block' );
+				if ( 'custom' === $ai_mode && ! empty( $ai_prompt ) ) {
+					/* translators: %s: trimmed AI prompt */
+					$page_title = sprintf( __( 'AI Timeline: %s', 'timeline-block' ), wp_trim_words( $ai_prompt, 5, '…' ) );
+				}
 
-			if ( function_exists( 'et_pb_is_pagebuilder_used' ) ) {
-				update_post_meta( (int) $page_id, '_et_pb_use_builder', 'off' );
+				$page_id = wp_insert_post(
+					array(
+						'post_title'  => $page_title,
+						'post_status' => 'draft',
+						'post_type'   => 'page',
+					),
+					true
+				);
+
+				if ( is_wp_error( $page_id ) || ! $page_id ) {
+					wp_send_json_error( array( 'message' => __( 'Could not create the timeline page.', 'timeline-block' ) ), 500 );
+				}
+
+				if ( function_exists( 'et_pb_is_pagebuilder_used' ) ) {
+					update_post_meta( (int) $page_id, '_et_pb_use_builder', 'off' );
+				}
 			}
 
 			update_post_meta( (int) $page_id, '_ctlb_ai_stories', $ai_stories );
+
+			ctlb_onboarding_save_last_ai_state(
+				array(
+					'page_id'  => (int) $page_id,
+					'prompt'   => $ai_prompt,
+					'mode'     => $ai_mode,
+					'preset'   => $ai_preset,
+					'count'    => $ai_count,
+					'provider' => $ai_provider,
+					'model'    => $ai_model,
+				)
+			);
 
 			wp_send_json_success(
 				array(

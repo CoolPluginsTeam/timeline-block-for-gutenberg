@@ -294,11 +294,17 @@
 			}
 		}
 
+		var isSampleBtn = btn.classList.contains( 'ctl-ai-sample-btn' );
+
 		btn.classList.add( 'is-loading' );
 		btn.setAttribute( 'aria-busy', 'true' );
 		btn.disabled = true;
-		if ( labelEl && data.labels && data.labels.loading ) {
-			labelEl.textContent = data.labels.loading;
+		if ( labelEl ) {
+			if ( isSampleBtn ) {
+				labelEl.textContent = ( data.labels && data.labels.sampleLoading ) || 'Creating Timeline…';
+			} else if ( data.labels && data.labels.loading ) {
+				labelEl.textContent = data.labels.loading;
+			}
 		}
 
 		var body = new URLSearchParams();
@@ -307,7 +313,6 @@
 		body.set( 'method_type', methodType );
 
 		// Read AI Story mode, custom prompt, and story count if available.
-		var isSampleBtn = btn.classList.contains( 'ctl-ai-sample-btn' );
 		if ( isSampleBtn ) {
 			body.set( 'skip_ai', '1' );
 			body.set( 'ai_mode', 'none' );
@@ -383,6 +388,14 @@
 					extractedUrls.forEach( function ( u ) {
 						body.append( 'ai_page_urls[]', u );
 					} );
+				}
+
+				var targetRadio = promptBox.querySelector( '.ctl-ai-target-radio:checked' );
+				if ( targetRadio && targetRadio.value === 'update' ) {
+					var targetPageId = targetRadio.getAttribute( 'data-page-id' );
+					if ( targetPageId ) {
+						body.set( 'ai_update_page_id', targetPageId );
+					}
 				}
 			}
 		}
@@ -479,7 +492,22 @@
 		} );
 	} );
 
-	// --- Addon companion activation (already-installed Pro) ---
+	// --- Addon install / activate ---
+	// Cool Timeline Pro pollutes/breaks AJAX JSON on activate (plugin boot),
+	// even though activation succeeds. Reload only for that slug so the Pro
+	// dashboard appears. Other addons keep Activated + Check Setup Guide.
+	function isCoolTimelinePro( slug ) {
+		return slug === 'cool-timeline-pro';
+	}
+
+	function finishActivate( btn, labelEl, slug ) {
+		if ( isCoolTimelinePro( slug ) ) {
+			window.location.reload();
+			return;
+		}
+		markActivated( btn, labelEl );
+	}
+
 	function installPlugin( btn ) {
 		if ( btn.disabled || btn.classList.contains( 'is-loading' ) ) {
 			return;
@@ -493,13 +521,16 @@
 
 		track( 'addon_install_clicked', slug );
 
+		var state = btn.getAttribute( 'data-state' );
 		var labelEl = btn.querySelector( '.cpo-install-label' );
 		var originalLabel = labelEl ? labelEl.textContent : '';
+		var isActivate = state === 'activate';
+		var reloadCtlPro = isActivate && isCoolTimelinePro( slug );
 
 		btn.classList.add( 'is-loading' );
 		btn.disabled = true;
 		if ( labelEl ) {
-			labelEl.textContent = install.labels.activating;
+			labelEl.textContent = isActivate ? install.labels.activating : install.labels.installing;
 		}
 
 		var body = new URLSearchParams();
@@ -517,13 +548,20 @@
 				return res.text();
 			} )
 			.then( function ( text ) {
+				// CTL Pro activate: response is often unreadable / falsely "failed"
+				// while the plugin did activate — always reload to show Pro UI.
+				if ( reloadCtlPro ) {
+					window.location.reload();
+					return;
+				}
+
 				var trimmed = ( text || '' ).trim();
 				var looksLikeHtml = trimmed.indexOf( '<!' ) === 0
 					|| trimmed.indexOf( '<html' ) !== -1
 					|| trimmed.indexOf( '<!DOCTYPE' ) !== -1;
 
 				if ( looksLikeHtml && trimmed.length > 2000 ) {
-					markActivated( btn, labelEl );
+					finishActivate( btn, labelEl, slug );
 					return;
 				}
 
@@ -535,7 +573,7 @@
 					} catch ( e ) {}
 				}
 				if ( response && response.success ) {
-					markActivated( btn, labelEl );
+					finishActivate( btn, labelEl, slug );
 					return;
 				}
 				var errMsg = response && response.data
@@ -544,6 +582,10 @@
 				resetButton( btn, labelEl, originalLabel, errMsg || install.labels.error );
 			} )
 			.catch( function () {
+				if ( reloadCtlPro ) {
+					window.location.reload();
+					return;
+				}
 				resetButton( btn, labelEl, originalLabel, install.labels.error );
 			} );
 	}
@@ -745,7 +787,33 @@
 			}
 			currentMode = 'website';
 			syncWebsiteExamplesVisibility( true );
-			if ( textarea ) {
+			var targetRadios = box.querySelectorAll( '.ctl-ai-target-radio' );
+		var targetWarning = box.querySelector( '.ctl-ai-target-warning' );
+		if ( targetRadios.length && targetWarning ) {
+			targetRadios.forEach( function ( radio ) {
+				radio.addEventListener( 'change', function () {
+					targetWarning.hidden = ! ( this.checked && this.value === 'update' );
+				} );
+			} );
+		}
+
+		var savedMode = box.getAttribute( 'data-saved-mode' );
+		var savedPreset = box.getAttribute( 'data-saved-preset' );
+		if ( savedMode || savedPreset ) {
+			currentMode = savedMode || 'custom';
+			syncWebsiteExamplesVisibility( 'website' === currentMode );
+			chips.forEach( function ( c ) {
+				c.classList.remove( 'active' );
+			} );
+			if ( savedPreset && 'custom' !== savedPreset ) {
+				var savedChip = box.querySelector( '.ctl-ai-chip[data-preset="' + savedPreset + '"]' );
+				if ( savedChip ) {
+					savedChip.classList.add( 'active' );
+				}
+			}
+		}
+
+		if ( textarea ) {
 				textarea.value = getWebsitePromptTemplate();
 				autoResize();
 				if ( shouldFocusTextarea ) {
@@ -890,6 +958,17 @@
 		if ( providerSelect ) {
 			syncModelsForProvider( providerSelect.value );
 
+			var savedProvider = box.getAttribute( 'data-saved-provider' );
+			var savedModel = box.getAttribute( 'data-saved-model' );
+			if ( savedProvider && providerSelect.querySelector( 'option[value="' + savedProvider + '"]:not(:disabled)' ) ) {
+				providerSelect.value = savedProvider;
+				syncModelsForProvider( savedProvider );
+			}
+			var modelSelectInit = box.querySelector( '.ctl-ai-model-select' );
+			if ( savedModel && modelSelectInit && modelSelectInit.querySelector( 'option[value="' + savedModel + '"]' ) ) {
+				modelSelectInit.value = savedModel;
+			}
+
 			providerSelect.addEventListener( 'change', function () {
 				var val = this.value;
 				root.querySelectorAll( '.ctl-ai-provider-select' ).forEach( function ( el ) {
@@ -943,6 +1022,32 @@
 				} );
 				updatePromptCountInTextarea( parsed );
 			} );
+		}
+
+		var targetRadios = box.querySelectorAll( '.ctl-ai-target-radio' );
+		var targetWarning = box.querySelector( '.ctl-ai-target-warning' );
+		if ( targetRadios.length && targetWarning ) {
+			targetRadios.forEach( function ( radio ) {
+				radio.addEventListener( 'change', function () {
+					targetWarning.hidden = ! ( this.checked && this.value === 'update' );
+				} );
+			} );
+		}
+
+		var savedMode = box.getAttribute( 'data-saved-mode' );
+		var savedPreset = box.getAttribute( 'data-saved-preset' );
+		if ( savedMode || savedPreset ) {
+			currentMode = savedMode || 'custom';
+			syncWebsiteExamplesVisibility( 'website' === currentMode );
+			chips.forEach( function ( c ) {
+				c.classList.remove( 'active' );
+			} );
+			if ( savedPreset && 'custom' !== savedPreset ) {
+				var savedChip = box.querySelector( '.ctl-ai-chip[data-preset="' + savedPreset + '"]' );
+				if ( savedChip ) {
+					savedChip.classList.add( 'active' );
+				}
+			}
 		}
 
 		if ( textarea ) {

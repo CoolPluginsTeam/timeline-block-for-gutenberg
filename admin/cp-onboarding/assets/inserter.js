@@ -63,14 +63,25 @@
 				return false;
 			}
 
-			// Avoid duplicate inserts if the block already exists on the page.
-			const existing = blockEditor
-				.getBlocks()
-				.some( function ( block ) {
-					return block.name === BLOCK_NAME;
-				} );
+			function findTimelineBlock( blocks ) {
+				for ( let i = 0; i < blocks.length; i++ ) {
+					if ( blocks[ i ].name === BLOCK_NAME ) {
+						return blocks[ i ];
+					}
+					if ( blocks[ i ].innerBlocks && blocks[ i ].innerBlocks.length ) {
+						const nested = findTimelineBlock( blocks[ i ].innerBlocks );
+						if ( nested ) {
+							return nested;
+						}
+					}
+				}
+				return null;
+			}
 
-			if ( existing ) {
+			const existingBlock = findTimelineBlock( blockEditor.getBlocks() );
+			const shouldReplace = Boolean( existingBlock && window.ctlbAiData && window.ctlbAiData.replaceExisting && Array.isArray( window.ctlbAiData.stories ) && window.ctlbAiData.stories.length > 0 );
+
+			if ( existingBlock && ! shouldReplace ) {
 				done = true;
 				return true;
 			}
@@ -144,8 +155,7 @@
 				} );
 
 				const lineColor = '#000000';
-
-				timelineBlock = createBlock( BLOCK_NAME, {
+				const baseAttrs = {
 					Orientation: 'right',
 					timelineDesign: 'both-sided',
 					timelineLayout: 'vertical',
@@ -155,13 +165,25 @@
 					iconBg: lineColor,
 					iconColor: '#ffffff',
 					coreSpacingReset: true
-				}, childBlocks );
+				};
+				const mergedAttrs = ( shouldReplace && existingBlock && existingBlock.attributes )
+					? Object.assign( {}, existingBlock.attributes, {
+						timelineItem: stories.length,
+						tm_content: tmContent,
+					} )
+					: baseAttrs;
+
+				timelineBlock = createBlock( BLOCK_NAME, mergedAttrs, childBlocks );
 			} else {
 				timelineBlock = createBlock( BLOCK_NAME, {} );
 			}
 
-			// Insert at the top of the page, then select it.
-			dispatch( 'core/block-editor' ).insertBlocks( timelineBlock, 0 );
+			if ( shouldReplace && existingBlock ) {
+				dispatch( 'core/block-editor' ).replaceBlock( existingBlock.clientId, timelineBlock );
+			} else {
+				// Insert at the top of the page, then select it.
+				dispatch( 'core/block-editor' ).insertBlocks( timelineBlock, 0 );
+			}
 			dispatch( 'core/block-editor' ).selectBlock( timelineBlock.clientId );
 
 			// Save initial clean draft so AI-generated blocks persist immediately.

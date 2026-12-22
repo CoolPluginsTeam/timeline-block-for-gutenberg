@@ -539,16 +539,19 @@ if ( ! class_exists( 'CoolTimelineBlock' ) ) {
 			// phpcs:ignore WordPress.Security.NonceVerification.Recommended
 			$post_id = isset( $_GET['post'] ) ? absint( $_GET['post'] ) : 0;
 			if ( $post_id && current_user_can( 'edit_post', $post_id ) ) {
-				$ai_stories = get_post_meta( $post_id, '_ctlb_ai_stories', true );
+				$ai_stories       = get_post_meta( $post_id, '_ctlb_ai_stories', true );
+				$replace_existing = get_post_meta( $post_id, '_ctlb_ai_replace_existing', true );
 				if ( ! empty( $ai_stories ) && is_array( $ai_stories ) ) {
 					wp_localize_script(
 						'ctlb-block-inserter',
 						'ctlbAiData',
 						array(
-							'stories' => $ai_stories,
+							'stories'         => $ai_stories,
+							'replaceExisting' => ! empty( $replace_existing ),
 						)
 					);
 					delete_post_meta( $post_id, '_ctlb_ai_stories' );
+					delete_post_meta( $post_id, '_ctlb_ai_replace_existing' );
 				}
 			}
 		}
