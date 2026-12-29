@@ -143,6 +143,20 @@
 				}
 			} );
 		} );
+
+			qsa( '.cpfm-df__note', modal ).forEach( function ( field ) {
+				field.addEventListener( 'input', function () {
+					if ( '' === field.value.trim() ) {
+						return;
+					}
+					field.removeAttribute( 'aria-invalid' );
+					var err = qs( '.cpfm-df__error', modal );
+					if ( err ) {
+						err.hidden = true;
+					}
+				} );
+			} );
+		
 	}
 
 	/**
@@ -171,7 +185,19 @@
 
 		var reason = checked.value;
 		var note = qs( '.cpfm-df__note[data-reason="' + reason + '"]', modal );
-		var message = note ? note.value : '';
+		var message = note ? note.value.trim() : '';
+
+			if (note && '' === message ) {
+				if ( err ) {
+					err.textContent = labels( id ).fillNote || 'Please fill in the details for the selected reason.';
+					err.hidden = false;
+				}
+				note.setAttribute( 'aria-invalid', 'true' );
+				note.focus();
+				return;
+			}
+			
+		
 
 		modal.classList.add( 'is-sending' );
 		submit.disabled = true;

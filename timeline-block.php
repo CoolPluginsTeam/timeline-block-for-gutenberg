@@ -398,6 +398,7 @@ if ( ! class_exists( 'CoolTimelineBlock' ) ) {
 							'skip'            => __( 'Skip & Deactivate', 'timeline-block' ),
 							'deactivating'    => __( 'Deactivating...', 'timeline-block' ),
 							'pick_reason'     => __( 'Please choose a reason.', 'timeline-block' ),
+							'fill_note'       => __( 'Please fill in the details for the selected reason.', 'timeline-block' ),
 							'close_label'     => __( 'Close', 'timeline-block' ),
 							/* translators: %s: company name. */
 							'byline'          => __( 'A plugin by %s', 'timeline-block' ),
