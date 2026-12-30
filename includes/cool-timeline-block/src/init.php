@@ -55,18 +55,17 @@ function ctlb_add_new_design_class( $block_content, $block ) {
 		$block_content = ctlb_strip_legacy_story_spacing( $block_content );
 	}
 
-	if ( false !== strpos( $block_content, 'ctlb-new-design' ) ) {
+	if ( ! class_exists( 'WP_HTML_Tag_Processor' ) ) {
 		return $block_content;
 	}
 
-	$patched = preg_replace(
-		'/(<div\b[^>]*\bclass="[^"]*\bctlb-wrapper\b)/',
-		'$1 ctlb-new-design',
-		$block_content,
-		1
-	);
+	$processor = new WP_HTML_Tag_Processor( $block_content );
+	if ( $processor->next_tag( array( 'tag_name' => 'div', 'class_name' => 'ctlb-wrapper' ) ) ) {
+		$processor->add_class( 'ctlb-new-design' );
+		return $processor->get_updated_html();
+	}
 
-	return ( null === $patched ) ? $block_content : $patched;
+	return $block_content;
 }
 
 /**
@@ -80,27 +79,43 @@ function ctlb_add_new_design_class( $block_content, $block ) {
  * @return string
  */
 function ctlb_strip_legacy_story_spacing( $html ) {
-	$stripped = preg_replace_callback(
-		'/<(h[1-6]|p)\b([^>]*?)\sstyle="([^"]*)"([^>]*)>/i',
-		function ( $matches ) {
-			$kept = array();
-			foreach ( explode( ';', $matches[3] ) as $declaration ) {
-				$declaration = trim( $declaration );
-				if ( '' === $declaration ) {
-					continue;
-				}
-				if ( preg_match( '/^(padding|margin)(-(top|right|bottom|left|block|inline)(-(start|end))?)?\s*:/i', $declaration ) ) {
-					continue;
-				}
-				$kept[] = $declaration;
-			}
-			$style = $kept ? ' style="' . implode( ';', $kept ) . '"' : '';
-			return '<' . $matches[1] . $matches[2] . $style . $matches[4] . '>';
-		},
-		$html
-	);
+	if ( ! class_exists( 'WP_HTML_Tag_Processor' ) ) {
+		return $html;
+	}
 
-	return ( null === $stripped ) ? $html : $stripped;
+	$processor = new WP_HTML_Tag_Processor( $html );
+	$tags      = array( 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'P' );
+
+	while ( $processor->next_tag() ) {
+		if ( ! in_array( $processor->get_tag(), $tags, true ) ) {
+			continue;
+		}
+
+		$style = $processor->get_attribute( 'style' );
+		if ( ! is_string( $style ) || '' === $style ) {
+			continue;
+		}
+
+		$kept = array();
+		foreach ( explode( ';', $style ) as $declaration ) {
+			$declaration = trim( $declaration );
+			if ( '' === $declaration ) {
+				continue;
+			}
+			if ( preg_match( '/^(padding|margin)(-(top|right|bottom|left|block|inline)(-(start|end))?)?\s*:/i', $declaration ) ) {
+				continue;
+			}
+			$kept[] = $declaration;
+		}
+
+		if ( $kept ) {
+			$processor->set_attribute( 'style', implode( ';', $kept ) );
+		} else {
+			$processor->remove_attribute( 'style' );
+		}
+	}
+
+	return $processor->get_updated_html();
 }
 
 add_action( 'wp_head', 'cltb_timeline_block_load_post_assets' );
